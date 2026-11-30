@@ -1,0 +1,118 @@
+import { isAxiosError } from 'axios';
+import api from './api';
+import type { UpcomingClass } from './attendance';
+
+export type ClassFilter = 'all' | 'upcoming' | 'past';
+type Pagination = { totalPages: number };
+export type StudentClass = UpcomingClass & {
+  facilitatorName: string;
+  joinState: string;
+  meetIdentityStatus: string | null;
+};
+
+export async function listStudentClasses(page: number) {
+  const { data } = await api.get<{ data: StudentClass[]; pagination: Pagination }>('/classes/student', {
+    params: { page },
+  });
+  return data;
+}
+
+export async function joinStudentClass(id: string) {
+  const { data } = await api.post<{ data: { accessUrl: string } }>(`/classes/${id}/join`);
+  return data.data.accessUrl;
+}
+export type ClassDetails = UpcomingClass & {
+  subjectId: string;
+  attendanceThresholdPercent: number;
+  gracePeriodMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+  attendanceCounts?: { attended: number; present: number };
+  students: { studentId: string; fullName: string; email: string; meetIdentityStatus: string | null }[];
+};
+export type AttendanceRow = {
+  student_id: string;
+  full_name: string;
+  email: string;
+  attended_minutes: number | string;
+  attendance_percentage: number | string;
+  attendance_status: string;
+};
+
+export function classError(error: unknown) {
+  return (isAxiosError<{ message?: string }>(error) && error.response?.data?.message)
+    || (error instanceof Error ? error.message : 'Something went wrong. Please try again.');
+}
+
+export async function listClasses(status: ClassFilter, page: number) {
+  const { data } = await api.get<{ data: UpcomingClass[]; pagination: Pagination }>('/classes', {
+    params: { status, page },
+  });
+  return data;
+}
+
+export async function listClassCourses() {
+  const { data } = await api.get<{ data: { id: string; name: string }[] }>('/subjects/dropdown');
+  return data.data;
+}
+
+export async function loadClassRoster(subjectId: string, signal: AbortSignal) {
+  const ids = new Set<string>();
+  for (let page = 1; ; page += 1) {
+    const { data } = await api.get<{ data: { studentId: string }[]; pagination: Pagination }>('/classes/students', {
+      params: { subjectId, page, limit: 100 },
+      signal,
+    });
+    data.data.forEach(({ studentId }) => ids.add(studentId));
+    if (page >= data.pagination.totalPages) return [...ids];
+  }
+}
+
+export async function createScheduledClass(input: {
+  title: string;
+  subjectId: string;
+  studentIds: string[];
+  scheduledStartAt: string;
+  plannedEndAt: string;
+  attendanceThresholdPercent: number;
+  gracePeriodMinutes: number;
+  idempotencyKey: string;
+}) {
+  await api.post('/classes', input);
+}
+
+export async function endScheduledClass(id: string) {
+  await api.post(`/classes/${id}/end`);
+}
+
+export async function getClassDetails(id: string, page: number) {
+  const { data } = await api.get<{ data: ClassDetails; pagination: Pagination }>(`/classes/${id}`, {
+    params: { page, limit: 25 },
+  });
+  return data;
+}
+
+export async function getClassAttendance(id: string, page: number) {
+  const { data } = await api.get<{
+    ready: boolean;
+    data: {
+      attendance: AttendanceRow[];
+      anonymousUsers: { displayName: string; participantType: string; joinedAt: string; leftAt: string | null }[];
+    };
+    pagination?: { attendance: Pagination; anonymousUsers: Pagination };
+  }>(`/classes/${id}/attendance`, { params: { page } });
+  return data;
+}
+
+export async function getStudentClassAttendance(id: string, studentId: string, page: number) {
+  const { data } = await api.get<{
+    ready: boolean;
+    data: {
+      student: { fullName: string; email: string };
+      summary: { attendedMinutes: number | null; attendancePercentage: number | null; attendanceStatus: string | null };
+      sessions: { sessionIndex: number; joinedAt: string; leftAt: string | null; durationMinutes: number | null }[];
+    };
+    pagination?: Pagination;
+  }>(`/classes/${id}/attendance/students/${studentId}`, { params: { page } });
+  return data;
+}

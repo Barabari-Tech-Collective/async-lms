@@ -81,6 +81,12 @@ const ResumeBuilder = lazyWithRetry(
 const StudentAnalytics = lazyWithRetry(
   () => import('@/pages/dashboard/student/StudentAnalytics'),
 );
+const StudentClasses = lazyWithRetry(
+  () => import('@/pages/dashboard/student/StudentClasses'),
+);
+const StudentAttendanceDashboard = lazyWithRetry(
+  () => import('@/pages/dashboard/student/StudentAttendanceDashboard'),
+);
 const CourseViewLayout = lazyWithRetry(() => import('@/layouts/CourseLayout'));
 
 // Facilitator Dashboard
@@ -171,6 +177,9 @@ const AiCurriculumPreview = lazyWithRetry(
 const AttendanceDashboard = lazyWithRetry(
   () => import('@/pages/dashboard/shared/attendance/AttendanceDashboard'),
 );
+const FacilitatorClasses = lazyWithRetry(
+  () => import('@/pages/dashboard/facilitator/classes/FacilitatorClasses'),
+);
 
 // ---------- Router ----------
 
@@ -224,6 +233,8 @@ const router = createBrowserRouter([
               { path: 'profile', element: <StudentProfile /> },
               { path: 'settings', element: <StudentSettings /> },
               { path: 'analytics', element: <StudentAnalytics /> },
+              { path: 'attendance', element: <StudentAttendanceDashboard /> },
+              { path: 'attendance/classes', element: <StudentClasses /> },
               { path: 'resume-builder', element: <ResumeBuilder /> },
               { path: 'courses', element: <MyCourses /> },
               {
@@ -268,6 +279,7 @@ const router = createBrowserRouter([
               { index: true, element: <FacilitatorHome /> },
               { path: 'students', element: <FacilitatorStudents /> },
               { path: 'attendance', element: <AttendanceDashboard /> },
+              { path: 'attendance/classes', element: <FacilitatorClasses /> },
               { path: 'assignments', element: <AssignmentManagement /> },
               { path: 'assignment-management', element: <AssignmentManagement /> },
               { path: 'create-assignment', element: <CreateAssignment /> },

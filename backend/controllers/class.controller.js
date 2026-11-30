@@ -147,6 +147,19 @@ exports.getOne = async (req, res) => {
     }
     const data = { ...safeClass(row), subjectTitle: row.subject_title, rosterCount: row.roster_count };
     if (req.user.role === 'admin' || req.user.role === 'facilitator') {
+      data.canJoin = ['scheduled', 'active'].includes(row.status) &&
+        getFacilitatorJoinState(row) === 'joinable';
+      if (row.status === 'ended') {
+        const counts = await pool.query(
+          `SELECT COUNT(*) FILTER (WHERE a.attended_minutes > 0)::int AS attended,
+                  COUNT(*) FILTER (WHERE a.attendance_status = 'present')::int AS present
+             FROM attendance a
+             JOIN class_students cs ON cs.class_id = a.class_id AND cs.student_id = a.student_id
+            WHERE a.class_id = $1 AND cs.roster_status = 'eligible'`,
+          [row.id],
+        );
+        data.attendanceCounts = counts.rows[0];
+      }
       const { page, limit, offset } = getPagination(req);
       const roster = await pool.query(
         `SELECT cs.student_id, u.full_name, u.email, cs.roster_status,
@@ -663,6 +676,11 @@ exports.attendance = async (req, res) => {
            FROM attendance a
            JOIN users u ON u.id = a.student_id
           WHERE a.class_id = $1
+            AND EXISTS (
+              SELECT 1 FROM class_students cs
+              WHERE cs.class_id = a.class_id AND cs.student_id = a.student_id
+                AND cs.roster_status = 'eligible'
+            )
           ORDER BY u.full_name, a.student_id
           LIMIT $2 OFFSET $3`,
         [req.params.id, limit, offset],
