@@ -225,8 +225,15 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
       CREATE TEMP TABLE meet_jobs (idempotency_key text, state text, error_summary text);
       UPDATE classes SET facilitator_id = '${facilitator.id}', status = 'ended',
         actual_end_at = NOW(), meet_space_name = 'spaces/test',
-        recording_status = CASE WHEN id = '${uuid(41)}' THEN 'failed' ELSE 'available' END
-        WHERE id IN ('${uuid(41)}', '${uuid(42)}');
+        recording_status = CASE id
+          WHEN '${uuid(41)}' THEN 'failed'
+          WHEN '${uuid(42)}' THEN 'available'
+          WHEN '${uuid(43)}' THEN 'not_found'
+          WHEN '${uuid(44)}' THEN 'processing'
+          WHEN '${uuid(45)}' THEN 'not_enabled'
+        END
+        WHERE id IN ('${uuid(41)}', '${uuid(42)}', '${uuid(43)}', '${uuid(44)}', '${uuid(45)}');
+      INSERT INTO class_students (class_id, student_id) VALUES ('${uuid(45)}', '${uuid(31)}');
       INSERT INTO class_recordings (id, class_id, available) VALUES ('${uuid(80)}', '${uuid(42)}', true);
       INSERT INTO meet_jobs VALUES ('class:${uuid(41)}:sync-recordings', 'failed', 'GOOGLE_AUTHORIZATION');
     `);
@@ -234,10 +241,10 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     assert.equal(asFacilitator.status, 200);
     const facilitatorPage = await asFacilitator.json();
     assert.equal(facilitatorPage.pagination.totalCount, 2);
-    assert.deepEqual(facilitatorPage.data.map(({ id }) => id), [uuid(41)]);
+    assert.deepEqual(facilitatorPage.data.map(({ id }) => id), [uuid(42)]);
     const asStudent = await request('/student?recordings=true', 'student');
     assert.equal(asStudent.status, 200);
-    assert.deepEqual((await asStudent.json()).data.map(({ id }) => id), [uuid(42)]);
+    assert.deepEqual((await asStudent.json()).data.map(({ id }) => id), [uuid(44), uuid(42)]);
 
     const failedDetails = await request(`/${uuid(41)}/recordings`, 'facilitator');
     assert.equal(failedDetails.status, 200);

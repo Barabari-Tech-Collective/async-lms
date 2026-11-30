@@ -60,11 +60,10 @@ function safeClass(row) {
 
 // Keep the recordings tab focused on ended classes that either have a playable
 // clip or are still inside the post-class discovery window.
-const recordingsFilter = (includeRecovery = false) => `AND c.status <> 'cancelled'
+const recordingsFilter = `AND c.status <> 'cancelled'
   AND c.actual_end_at IS NOT NULL
   AND (
     c.recording_status = 'processing'
-    ${includeRecovery ? "OR (c.meet_space_name IS NOT NULL AND c.recording_status IN ('not_enabled', 'not_found', 'failed'))" : ''}
     OR EXISTS (
       SELECT 1 FROM class_recordings cr
        WHERE cr.class_id = c.id AND cr.available
@@ -240,7 +239,7 @@ exports.listStudentClasses = async (req, res) => {
          LEFT JOIN student_google_identities sgi
            ON sgi.student_id = cs.student_id AND sgi.status <> 'revoked'
         WHERE cs.student_id = $1
-          ${req.query.recordings === 'true' ? recordingsFilter() : ''}
+          ${req.query.recordings === 'true' ? recordingsFilter : ''}
           ${upcoming ? upcomingClassesFilter : ''}
         ORDER BY ${upcoming ? upcomingClassesOrder : recentClassesOrder}
         LIMIT $2 OFFSET $3`,
@@ -305,7 +304,7 @@ exports.listClasses = async (req, res) => {
         WHERE true
           ${ownerClause}
           ${statusClause}
-          ${req.query.recordings === 'true' ? recordingsFilter(true) : ''}
+          ${req.query.recordings === 'true' ? recordingsFilter : ''}
         ORDER BY ${statusFilter === 'upcoming' ? upcomingClassesOrder : recentClassesOrder}
         LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
       params,

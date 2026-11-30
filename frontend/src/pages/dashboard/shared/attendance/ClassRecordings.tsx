@@ -1189,9 +1189,7 @@ export default function ClassRecordings({
             No recordings to show yet
           </h2>
           <p className='max-w-md text-sm text-slate-500'>
-            {facilitator
-              ? 'Ended classes with recordings or recordings you can check appear here.'
-              : 'Classes with a recording available or currently processing appear here.'}
+            Ended classes appear here while their recordings are processing or ready to watch.
           </p>
         </div>
       )}
