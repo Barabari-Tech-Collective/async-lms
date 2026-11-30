@@ -710,6 +710,7 @@ export default function AiCurriculumEditor() {
             )}
             {isAdmin &&
               (course.status === 'approved' ||
+                course.status === 'draft' ||
                 (course.status === 'published' && course.subject_id)) &&
               (course.status === 'published' && !course.has_unpublished_changes ? (
                 <button
