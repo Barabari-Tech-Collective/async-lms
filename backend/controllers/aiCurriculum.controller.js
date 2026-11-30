@@ -824,7 +824,8 @@ exports.publishCourse = async (req, res) => {
     if (!courseRes.rows.length) return res.status(404).json({ success: false, message: 'Not found' });
     const course = courseRes.rows[0];
 
-    if (course.status !== 'approved' && !(course.status === 'published' && course.subject_id)) {
+    const isAdminUser = req.user?.role === 'admin';
+    if (!isAdminUser && course.status !== 'approved' && !(course.status === 'published' && course.subject_id)) {
       return res.status(400).json({ success: false, message: 'Only approved courses can be published' });
     }
 
