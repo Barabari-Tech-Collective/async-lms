@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   AttendanceSummaryCards,
   ClassPagination,
 } from '@/components/common/classes/ClassUi';
+import { ClassRecordingStatus } from '@/components/common/classes/ClassRecordingStatus';
 import {
   formatClassDateTime,
   formatScheduleRange,
@@ -717,7 +718,7 @@ function ClassAttendance({
           </dl>
 
           <dl className='grid gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 text-sm shadow-xs sm:grid-cols-2 lg:grid-cols-4'>
-            {[
+            {([
               ['Scheduled start', formatClassDateTime(current.scheduledStartAt)],
               ['Planned end', formatClassDateTime(current.plannedEndAt)],
               ['Actual end', formatClassDateTime(current.actualEndAt ?? null)],
@@ -729,7 +730,8 @@ function ClassAttendance({
               ['Grace period', formatMetric(current.gracePeriodMinutes, ' min')],
               ['Created', formatClassDateTime(current.createdAt)],
               ['Last updated', formatClassDateTime(current.updatedAt)],
-            ].map(([label, value]) => (
+              ['Recording', <ClassRecordingStatus item={current} facilitator />],
+            ] satisfies Array<[string, ReactNode]>).map(([label, value]) => (
               <div key={label} className='space-y-0.5'>
                 <dt className='text-xs font-medium text-slate-500'>{label}</dt>
                 <dd className='font-semibold text-[#1e2653]'>{value}</dd>
@@ -966,7 +968,7 @@ function ClassAttendance({
 }
 
 export default function FacilitatorClasses() {
-  const [filter, setFilter] = useState<ClassFilter>('all');
+  const [filter, setFilter] = useState<ClassFilter>('upcoming');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
   const [ending, setEnding] = useState<UpcomingClass | null>(null);

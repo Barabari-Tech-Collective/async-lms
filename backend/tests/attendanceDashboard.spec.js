@@ -157,7 +157,11 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
 
   await t.test('class routes enforce staff access and return scoped data and filter errors', async (routeTest) => {
     const express = require('express');
-    const users = { admin, facilitator, student: { id: uuid(31), role: 'student' } };
+    const users = {
+      admin, facilitator, student: { id: uuid(31), role: 'student' },
+      otherStudent: { id: uuid(32), role: 'student' },
+      otherFacilitator: { id: uuid(3), role: 'facilitator' },
+    };
     const testModules = {
       '../config/pg': db,
       '../services/meetQueue.service': {},
@@ -208,6 +212,41 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     const upcoming = await request('/?status=upcoming&limit=2', 'facilitator');
     assert.equal(upcoming.status, 200);
     assert.deepEqual((await upcoming.json()).data.map(({ title }) => title), ['Active class', 'Tomorrow']);
+
+    await db.query(`
+      ALTER TABLE users ADD COLUMN token_version int DEFAULT 0;
+      INSERT INTO users (id) VALUES ('${facilitator.id}'), ('${uuid(3)}');
+      ALTER TABLE classes ADD COLUMN meet_space_name text, ADD COLUMN recording_checked_at timestamptz,
+        ADD COLUMN recording_status text, ADD COLUMN recording_auto_enabled bool DEFAULT true;
+      CREATE TEMP TABLE student_google_identities (student_id uuid, status text);
+      CREATE TEMP TABLE class_recordings (
+        id uuid, class_id uuid, available bool, started_at timestamptz, ended_at timestamptz
+      );
+      CREATE TEMP TABLE meet_jobs (idempotency_key text, state text, error_summary text);
+      UPDATE classes SET facilitator_id = '${facilitator.id}', status = 'ended',
+        actual_end_at = NOW(), meet_space_name = 'spaces/test',
+        recording_status = CASE WHEN id = '${uuid(41)}' THEN 'failed' ELSE 'available' END
+        WHERE id IN ('${uuid(41)}', '${uuid(42)}');
+      INSERT INTO class_recordings (id, class_id, available) VALUES ('${uuid(80)}', '${uuid(42)}', true);
+      INSERT INTO meet_jobs VALUES ('class:${uuid(41)}:sync-recordings', 'failed', 'GOOGLE_AUTHORIZATION');
+    `);
+    const asFacilitator = await request('/?recordings=true&limit=1&page=2', 'facilitator');
+    assert.equal(asFacilitator.status, 200);
+    const facilitatorPage = await asFacilitator.json();
+    assert.equal(facilitatorPage.pagination.totalCount, 2);
+    assert.deepEqual(facilitatorPage.data.map(({ id }) => id), [uuid(41)]);
+    const asStudent = await request('/student?recordings=true', 'student');
+    assert.equal(asStudent.status, 200);
+    assert.deepEqual((await asStudent.json()).data.map(({ id }) => id), [uuid(42)]);
+
+    const failedDetails = await request(`/${uuid(41)}/recordings`, 'facilitator');
+    assert.equal(failedDetails.status, 200);
+    assert.equal((await failedDetails.json()).data.diagnostic.code, 'GOOGLE_AUTHORIZATION');
+    const studentDetails = await request(`/${uuid(41)}/recordings`, 'student');
+    assert.equal(studentDetails.status, 200);
+    assert.equal((await studentDetails.json()).data.diagnostic, undefined);
+    assert.equal((await request(`/${uuid(41)}/recordings`, 'otherStudent')).status, 404);
+    assert.equal((await request(`/${uuid(41)}/recordings`, 'otherFacilitator')).status, 404);
   });
 
   await db.query('DELETE FROM facilitator_colleges');

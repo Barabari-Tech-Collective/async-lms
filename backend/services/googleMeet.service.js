@@ -4,6 +4,11 @@ const { OAuth2Client } = require('google-auth-library');
 const { getGoogleMeetConfig } = require('../config/googleMeet');
 
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
+const AUTO_RECORDING_CONFIG = { recordingConfig: { autoRecordingGeneration: 'ON' } };
+
+function isAutoRecordingEnabled(space) {
+  return space?.config?.artifactConfig?.recordingConfig?.autoRecordingGeneration === 'ON';
+}
 
 class GoogleMeetError extends Error {
   constructor(message, { retryable = false, status = null, cause = null } = {}) {
@@ -144,18 +149,41 @@ class GoogleMeetService {
 
   async createSpace(space = {}) {
     const payload = {
+      ...space,
       config: {
         accessType: 'OPEN',
         moderation: 'ON',
         ...(space.config || {}),
       },
-      ...space,
     };
     return (await this.request('POST', '/spaces', { data: payload })).data;
   }
 
   async getSpace(spaceName) {
     return (await this.request('GET', `/${encodePath(spaceName)}`)).data;
+  }
+
+  async createRecordingSpace() {
+    return this.createSpace({ config: { artifactConfig: AUTO_RECORDING_CONFIG } });
+  }
+
+  async ensureAutoRecording(space) {
+    if (isAutoRecordingEnabled(space)) return;
+    const current = await this.getSpace(space.name);
+    if (isAutoRecordingEnabled(current)) return;
+
+    const updated = await this.updateSpace(
+      space.name,
+      { name: space.name, config: { artifactConfig: AUTO_RECORDING_CONFIG } },
+      'config.artifactConfig.recordingConfig.autoRecordingGeneration',
+    );
+    if (isAutoRecordingEnabled(updated)) return;
+    const confirmed = await this.getSpace(space.name);
+    if (!isAutoRecordingEnabled(confirmed)) {
+      throw new GoogleMeetError('Google Meet did not confirm automatic recording is enabled', {
+        retryable: true,
+      });
+    }
   }
 
   async updateSpace(spaceName, space, updateMask) {
@@ -214,6 +242,10 @@ class GoogleMeetService {
     );
   }
 
+  async listRecordings(conferenceRecordName) {
+    return this.listAll(`/${encodePath(conferenceRecordName)}/recordings`, 'recordings');
+  }
+
   async listParticipantSessions(participantName, params = {}) {
     return this.listAll(
       `/${encodePath(participantName)}/participantSessions`,
@@ -231,6 +263,9 @@ class GoogleMeetService {
         params: { ...params, pageToken },
       });
       const body = response.data || {};
+      if (['recordings', 'conferenceRecords'].includes(collectionKey) && body[collectionKey] == null) {
+        body[collectionKey] = [];
+      }
       if (!Array.isArray(body[collectionKey])) {
         throw new GoogleMeetError(
           `Google Meet response did not contain the expected ${collectionKey} collection`,

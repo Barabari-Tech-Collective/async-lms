@@ -238,6 +238,20 @@ export default function FacilitatorSidebar({
               >
                 Classes
               </NavLink>
+              <NavLink
+                to='/dashboard/facilitator/attendance/recordings'
+                onClick={handleDashboardSubClick}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
+                    isActive
+                      ? 'bg-slate-800/90 text-yellow-400 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40',
+                  )
+                }
+              >
+                Recordings
+              </NavLink>
             </div>
           )}
         </div>

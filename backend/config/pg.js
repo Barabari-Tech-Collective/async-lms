@@ -1025,6 +1025,33 @@ pool.on('error', (err, client) => {
           ON meet_jobs(state, available_at);
         CREATE INDEX IF NOT EXISTS idx_meet_jobs_class
           ON meet_jobs(class_id);
+
+        ALTER TABLE meet_jobs DROP CONSTRAINT IF EXISTS meet_jobs_operation_check;
+        ALTER TABLE meet_jobs ADD CONSTRAINT meet_jobs_operation_check CHECK (operation IN (
+          'create_meet_space', 'end_meet_space', 'sync_meet_sessions',
+          'calculate_attendance', 'cleanup_memberships', 'sync_recordings'
+        ));
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_status TEXT NOT NULL DEFAULT 'not_enabled';
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_checked_at TIMESTAMPTZ;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_auto_enabled BOOLEAN;
+        UPDATE classes SET recording_auto_enabled = (recording_status <> 'not_enabled')
+          WHERE recording_auto_enabled IS NULL;
+        ALTER TABLE classes ALTER COLUMN recording_auto_enabled SET DEFAULT FALSE;
+        ALTER TABLE classes ALTER COLUMN recording_auto_enabled SET NOT NULL;
+        CREATE TABLE IF NOT EXISTS class_recordings (
+          id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+          class_id UUID NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+          conference_record_name TEXT NOT NULL,
+          meet_recording_name TEXT NOT NULL UNIQUE,
+          google_state TEXT NOT NULL,
+          drive_file_id TEXT,
+          mime_type TEXT,
+          size_bytes BIGINT,
+          started_at TIMESTAMPTZ,
+          ended_at TIMESTAMPTZ,
+          available BOOLEAN NOT NULL DEFAULT FALSE
+        );
+        CREATE INDEX IF NOT EXISTS idx_class_recordings_class ON class_recordings(class_id);
       `);
 
       await client.query('COMMIT');

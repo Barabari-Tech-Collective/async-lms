@@ -1,0 +1,280 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { Readable, Writable } = require('node:stream');
+const jwt = require('jsonwebtoken');
+const { createHmac } = require('node:crypto');
+
+const pgModule = require.resolve('../config/pg');
+const pg = {};
+require.cache[pgModule] = { exports: pg };
+require.cache[require.resolve('../config/googleMeet')] = {
+  exports: { getGoogleMeetConfig: () => ({}) },
+};
+const drive = {};
+require.cache[require.resolve('../services/googleDrive.service')] = {
+  exports: { getFile: (...args) => drive.getFile(...args) },
+};
+const { list, playback, refetch, stream } = require('../controllers/classRecording.controller');
+const { GoogleMeetService } = require('../services/googleMeet.service');
+const { recordingFailureCode } = require('../services/recordingDiagnostics');
+const { syncRecordings } = require('../services/meetArtifacts.service');
+process.env.JWT_SECRET = 'local-recording-test-key';
+
+const classId = 'a43584be-c056-4c38-b746-b79af7e1442c';
+const recordingId = 'c43584be-c056-4c38-b746-b79af7e1442c';
+
+function response() {
+  return {
+    set() { return this; },
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+}
+
+test('only the assigned facilitator can queue a recording refetch', async () => {
+  for (const role of ['student', 'admin']) {
+    const res = response();
+    await refetch({ user: { role }, params: { id: classId } }, res);
+    assert.equal(res.statusCode, 403);
+  }
+
+  for (const [assigned, recordingStatus, expected] of [
+    [false, 'processing', 404],
+    [true, 'available', 202],
+    [true, 'processing', 202],
+    [true, 'not_enabled', 202],
+  ]) {
+    const statements = [];
+    pg.connect = async () => ({
+      async query(sql) {
+        statements.push(sql);
+        if (sql.includes('FROM classes c')) {
+          return { rows: assigned ? [{
+            id: classId, actual_end_at: new Date(), meet_space_name: 'spaces/class', recording_status: recordingStatus,
+          }] : [] };
+        }
+        return { rowCount: Number(sql.includes('INSERT INTO meet_jobs') && recordingStatus !== 'processing') };
+      },
+      release() {},
+    });
+    const res = response();
+    await refetch({ user: { role: 'facilitator', id: classId }, params: { id: classId } }, res);
+    assert.equal(res.statusCode, expected);
+    assert.equal(statements.some((sql) => sql.includes('INSERT INTO meet_jobs')), expected === 202);
+    assert.equal(statements.some((sql) => sql.includes('UPDATE classes')), assigned && recordingStatus !== 'processing');
+  }
+});
+
+test('the stream rejects unauthorized playback before contacting Drive', async () => {
+  const res = response();
+  await stream({ params: { id: classId, recordingId: classId }, query: { token: 'invalid' } }, res);
+  assert.equal(res.statusCode, 401);
+});
+
+test('playback requires class and clip access and rejects expiry or revoked access', async () => {
+  const params = { id: classId, recordingId };
+  let classAllowed = false;
+  let clipAllowed = false;
+  pg.query = async (sql, bindings) => {
+    if (sql.includes('FROM classes c')) {
+      assert.deepEqual(bindings, [classId, classId, 'student', 2]);
+      return { rows: classAllowed ? [{ id: classId }] : [] };
+    }
+    assert.deepEqual(bindings, [classId, recordingId]);
+    return { rows: clipAllowed ? [{ drive_file_id: 'private-file' }] : [] };
+  };
+  const req = { params, user: { id: classId, role: 'student', token_version: 2 } };
+  for (const allowed of [false, true]) {
+    classAllowed = allowed;
+    const res = response();
+    await playback(req, res);
+    assert.equal(res.statusCode, 404);
+  }
+  clipAllowed = true;
+  const issued = response();
+  await playback(req, issued);
+  const { path, expiresInSeconds } = issued.body.data;
+  assert.equal(expiresInSeconds, 900);
+  const token = new URL(path, 'https://example.test').searchParams.get('token');
+  const key = createHmac('sha256', process.env.JWT_SECRET).update('class-recording-playback').digest();
+  const payload = jwt.verify(token, key, { audience: 'class-recording' });
+  assert.equal(payload.exp - payload.iat, expiresInSeconds);
+  const expired = jwt.sign({ ...payload, exp: payload.iat - 1 }, key);
+  drive.getFile = () => assert.fail('Drive must not be called');
+  const expiredRes = response();
+  await stream({ params, query: { token: expired } }, expiredRes);
+  assert.equal(expiredRes.statusCode, 401);
+  const wrongClip = response();
+  await stream({ params: { ...params, recordingId: classId }, query: { token } }, wrongClip);
+  assert.equal(wrongClip.statusCode, 404);
+  classAllowed = false;
+  const revoked = response();
+  await stream({ params, query: { token } }, revoked);
+  assert.equal(revoked.statusCode, 404);
+});
+
+test('authorized playback forwards full and partial video responses and handles unsatisfiable ranges', async () => {
+  const params = { id: classId, recordingId };
+  pg.query = async (sql) => ({
+    rows: sql.includes('FROM classes c') ? [{ id: classId }] : [{ drive_file_id: 'private-file' }],
+  });
+  const issued = response();
+  await playback({ params, user: { id: classId, role: 'facilitator', token_version: 1 } }, issued);
+  const token = new URL(issued.body.data.path, 'https://example.test').searchParams.get('token');
+  for (const [status, range, contentRange] of [
+    [200, undefined, undefined],
+    [206, 'bytes=0-2', 'bytes 0-2/9'],
+    [416, 'bytes=99-', 'bytes */9'],
+  ]) {
+    const body = [];
+    const headers = {};
+    const res = new Writable({ write(chunk, _encoding, done) { body.push(chunk); done(); } });
+    res.set = (name, value) => { headers[name.toLowerCase()] = value; return res; };
+    res.status = (code) => { res.statusCode = code; return res; };
+    drive.getFile = async (_service, fileId, options) => {
+      assert.equal(fileId, 'private-file');
+      assert.equal(options.range, range);
+      assert.equal(options.media, true);
+      return {
+        status, data: Readable.from(['mp4']),
+        headers: { 'content-type': 'video/mp4', 'content-range': contentRange },
+      };
+    };
+    await stream({ params, query: { token }, get: () => range }, res);
+    assert.equal(res.statusCode, status);
+    assert.equal(headers['content-range'], contentRange);
+    assert.equal(Buffer.concat(body).toString(), status === 416 ? '' : 'mp4');
+  }
+});
+
+test('only facilitators see allowlisted diagnostics, and all playable clips are returned', async () => {
+  const clips = [{ id: classId }, { id: recordingId }];
+  let summary = 'external response with private data';
+  let jobLookups = 0;
+  pg.query = async (sql) => {
+    if (sql.includes('FROM classes c')) return { rows: [{
+      id: classId, recording_status: 'available', actual_end_at: new Date(), meet_space_name: 'spaces/class',
+    }] };
+    if (sql.includes('FROM meet_jobs')) {
+      jobLookups += 1;
+      return { rows: [{ error_summary: summary }] };
+    }
+    return { rows: clips };
+  };
+  const read = async (role) => {
+    const res = response();
+    await list({ params: { id: classId }, user: { role, id: classId } }, res);
+    return res.body.data;
+  };
+  assert.deepEqual((await read('student')).clips, clips);
+  assert.equal((await read('student')).diagnostic, undefined);
+  assert.equal(jobLookups, 0);
+  const generic = await read('facilitator');
+  assert.equal(generic.diagnostic.code, 'CHECK_FAILED');
+  assert.doesNotMatch(generic.diagnostic.message, /private data/);
+  summary = recordingFailureCode({ message: 'Google Drive could not read the recording', status: 404, retryable: true });
+  assert.equal((await read('facilitator')).diagnostic.code, 'DRIVE_FILE_UNAVAILABLE');
+});
+
+test('recording sync matches the conference and publishes clips as Drive generates them', async () => {
+  const conference = 'conferenceRecords/matching';
+  const row = {
+    meet_uri: 'https://meet.google.com/abc-defg-hij',
+    scheduled_start_at: '2026-03-01T10:00:00Z',
+    actual_end_at: '2026-03-01T11:00:00Z',
+  };
+  const clips = new Map();
+  let markedAvailable = false;
+  pg.query = async (sql, bindings) => {
+    if (sql.startsWith('SELECT * FROM classes')) return { rows: [row] };
+    if (sql.includes('RETURNING conference_record_name')) {
+      assert.deepEqual(bindings, [classId, conference]);
+      row.conference_record_name = bindings[1];
+      return { rows: [row] };
+    }
+    if (sql.includes('INSERT INTO class_recordings')) clips.set(bindings[2], bindings[9]);
+    if (sql.includes("recording_status = 'available'")) markedAvailable = true;
+    return { rows: [] };
+  };
+  const generated = { state: 'FILE_GENERATED', driveDestination: { file: 'first-file' } };
+  let recordings = [];
+  const service = {
+    listConferenceRecords: async ({ filter }) => {
+      assert.equal(filter, 'space.meeting_code = "abc-defg-hij"');
+      return [
+        { name: 'conferenceRecords/earlier', startTime: '2026-03-01T08:00:00Z', endTime: '2026-03-01T09:00:00Z' },
+        { name: conference, startTime: row.scheduled_start_at, endTime: row.actual_end_at },
+      ];
+    },
+    listRecordings: async (name) => {
+      assert.equal(name, conference);
+      return recordings;
+    },
+  };
+  drive.getFile = async () => ({
+    data: { mimeType: 'video/mp4', capabilities: { canDownload: true } },
+  });
+  const check = () => syncRecordings({ class_id: classId }, service);
+  await assert.rejects(check(), { retryable: true, noRecording: true });
+  recordings = [{ name: 'first', ...generated }, { name: 'second', state: 'ENDED' }];
+  await assert.rejects(check(), { retryable: true, message: 'Meet is still generating clips' });
+  assert.deepEqual([...clips], [['first', true], ['second', false]]);
+  assert.equal(markedAvailable, false);
+  recordings[1] = { name: 'second', ...generated, driveDestination: { file: 'second-file' } };
+  const readVideo = drive.getFile;
+  drive.getFile = async (service, fileId) => fileId === 'second-file'
+    ? { data: { trashed: true } }
+    : readVideo(service, fileId);
+  await assert.rejects(check(), (error) => recordingFailureCode(error) === 'DRIVE_NOT_PLAYABLE');
+  assert.equal(clips.get('second'), false);
+  drive.getFile = readVideo;
+  await check();
+  assert.deepEqual([...clips], [['first', true], ['second', true]]);
+  assert.equal(markedAvailable, true);
+});
+
+test('Meet recording configuration preserves space defaults and paginates clips', async () => {
+  const service = new GoogleMeetService({});
+  service.request = async (_method, _path, { data }) => ({ data });
+  const artifactConfig = { recordingConfig: { autoRecordingGeneration: 'ON' } };
+  const space = await service.createRecordingSpace();
+  assert.deepEqual(space.config, { accessType: 'OPEN', moderation: 'ON', artifactConfig });
+  service.request = async (_method, _path, { params }) => params.pageToken
+    ? { data: { recordings: [{ name: 'clip' }] } }
+    : { data: { nextPageToken: 'next' } };
+  assert.deepEqual(await service.listRecordings('conferenceRecords/example'), [{ name: 'clip' }]);
+});
+
+test('Meet repairs missing automatic recording without changing other space settings', async () => {
+  const service = new GoogleMeetService({});
+  const name = 'spaces/example';
+  const config = { artifactConfig: { recordingConfig: { autoRecordingGeneration: 'ON' } } };
+  const calls = [];
+  service.request = async (method, path, options) => {
+    calls.push([method, path, options]);
+    return { data: calls.length === 3 ? { name, config } : { name } };
+  };
+
+  await service.ensureAutoRecording({ name, config });
+  assert.equal(calls.length, 0);
+  await service.ensureAutoRecording({ name });
+  assert.deepEqual(calls, [
+    ['GET', '/spaces/example', undefined],
+    ['PATCH', '/spaces/example', {
+      data: { name, config },
+      params: { updateMask: 'config.artifactConfig.recordingConfig.autoRecordingGeneration' },
+    }],
+    ['GET', '/spaces/example', undefined],
+  ]);
+});
+
+test('Meet rejects recording setup when Google still does not confirm ON', async () => {
+  const service = new GoogleMeetService({});
+  const space = { name: 'spaces/example', config: {
+    artifactConfig: { recordingConfig: { autoRecordingGeneration: 'OFF' } },
+  } };
+  service.request = async () => ({ data: space });
+  await assert.rejects(service.ensureAutoRecording(space), {
+    name: 'GoogleMeetError', retryable: true,
+  });
+});

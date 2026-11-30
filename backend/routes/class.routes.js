@@ -3,6 +3,7 @@ const rateLimit = require('express-rate-limit');
 const verifyToken = require('../middlewares/verfiyToken');
 const isAdminOrFacilitator = require('../middlewares/isAdminOrFacilitator');
 const controller = require('../controllers/class.controller');
+const recordings = require('../controllers/classRecording.controller');
 
 const meetActionLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -28,5 +29,9 @@ router.post('/:id/end', verifyToken, isAdminOrFacilitator, controller.end);
 router.post('/:id/sync', verifyToken, isAdminOrFacilitator, meetActionLimiter, controller.sync);
 router.get('/:id/attendance/students/:studentId', verifyToken, controller.studentAttendance);
 router.get('/:id/attendance', verifyToken, isAdminOrFacilitator, controller.attendance);
+router.get('/:id/recordings', verifyToken, recordings.list);
+router.post('/:id/recordings/refetch', verifyToken, meetActionLimiter, recordings.refetch);
+router.post('/:id/recordings/:recordingId/playback', verifyToken, recordings.playback);
+router.get('/:id/recordings/:recordingId/stream', recordings.stream);
 
 module.exports = router;

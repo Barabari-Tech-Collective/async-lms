@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import {
@@ -9,6 +9,7 @@ import {
   CalendarCheck,
   Clock,
   ExternalLink,
+  RefreshCw,
   User,
   Video,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import {
   AttendanceSummaryCards,
   ClassPagination,
 } from '@/components/common/classes/ClassUi';
+import { ClassRecordingStatus } from '@/components/common/classes/ClassRecordingStatus';
 import { formatScheduleRange } from '@/utils/classSchedule';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
@@ -144,6 +146,15 @@ function PersonalAttendance({
           </DialogDescription>
         </DialogHeader>
 
+        <dl className='rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-sm'>
+          <dt className='text-[11px] font-semibold uppercase tracking-wider text-slate-500'>
+            Recording
+          </dt>
+          <dd className='mt-1 font-semibold text-[#1e2653]'>
+            <ClassRecordingStatus item={item} />
+          </dd>
+        </dl>
+
         {report.isPending && (
           <div
             role='status'
@@ -225,18 +236,39 @@ function PersonalAttendance({
 export default function StudentClasses() {
   const userId = useAppSelector(selectUser)?.id;
   const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState<'upcoming' | 'all'>('upcoming');
   const [selected, setSelected] = useState<StudentClass | null>(null);
 
   const classes = useQuery({
-    queryKey: ['student-classes', userId, page],
-    queryFn: () => listStudentClasses(page),
-    refetchInterval: (query) =>
-      query.state.data?.data.some(
-        ({ status }) => !['ended', 'failed', 'cancelled'].includes(status),
-      )
-        ? 5000
-        : false,
+    queryKey: ['student-classes', userId, filter, page],
+    queryFn: () => listStudentClasses(page, false, filter),
+    refetchOnMount: 'always',
   });
+  const { data: classPage, dataUpdatedAt, refetch: refreshClasses } = classes;
+
+  useEffect(() => {
+    const now = Date.now();
+    let nextStart = Infinity;
+    for (const item of classPage?.data ?? []) {
+      if (item.joinState !== 'too_early' && item.status !== 'creating') continue;
+      const start = Date.parse(item.scheduledStartAt);
+      if (start > now && start < nextStart) nextStart = start;
+    }
+    if (!Number.isFinite(nextStart)) return;
+
+    let timer: number;
+    function scheduleRefresh() {
+      const remaining = nextStart - Date.now();
+      if (remaining <= 0) {
+        void refreshClasses({ cancelRefetch: false });
+        return;
+      }
+      // Browser timers cannot represent delays longer than a signed 32-bit integer.
+      timer = window.setTimeout(scheduleRefresh, Math.min(remaining, 2_147_483_647));
+    }
+    scheduleRefresh();
+    return () => window.clearTimeout(timer);
+  }, [classPage, dataUpdatedAt, refreshClasses]);
 
   const join = useMutation({
     mutationFn: joinStudentClass,
@@ -275,6 +307,35 @@ export default function StudentClasses() {
           <p className='text-slate-500 mt-1 text-sm sm:text-base'>
             Join scheduled live sessions and view your attendance records
           </p>
+        </div>
+        <div className='flex flex-wrap gap-2'>
+          <div className='flex gap-2' role='group' aria-label='Filter classes'>
+            {(['upcoming', 'all'] as const).map((value) => (
+              <Button
+                key={value}
+                type='button'
+                size='sm'
+                variant={filter === value ? 'default' : 'outline'}
+                aria-pressed={filter === value}
+                onClick={() => {
+                  setFilter(value);
+                  setPage(1);
+                }}
+              >
+                {value === 'upcoming' ? 'Upcoming' : 'All classes'}
+              </Button>
+            ))}
+          </div>
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            disabled={classes.isFetching}
+            onClick={() => void refreshClasses({ cancelRefetch: false })}
+          >
+            <RefreshCw className={cn('h-4 w-4', classes.isFetching && 'animate-spin')} aria-hidden='true' />
+            {classes.isFetching ? 'Refreshing classes…' : 'Refresh classes'}
+          </Button>
         </div>
       </header>
 
@@ -370,10 +431,13 @@ export default function StudentClasses() {
           <div className='w-14 h-14 rounded-2xl bg-[#333d7c]/10 text-[#333d7c] flex items-center justify-center'>
             <Calendar className='w-7 h-7' />
           </div>
-          <h2 className='text-lg font-bold text-[#1e2653]'>No classes yet</h2>
+          <h2 className='text-lg font-bold text-[#1e2653]'>
+            {filter === 'upcoming' ? 'No upcoming classes' : 'No classes yet'}
+          </h2>
           <p className='text-sm text-slate-500 max-w-md'>
-            You aren&apos;t on the roster for any classes yet. Scheduled classes
-            from your facilitator will appear here.
+            {filter === 'upcoming'
+              ? 'Upcoming sessions from your facilitator will appear here.'
+              : 'Scheduled classes from your facilitator will appear here.'}
           </p>
         </div>
       )}

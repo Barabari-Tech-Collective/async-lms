@@ -54,6 +54,8 @@ export interface UpcomingClass {
   scheduledStartAt: string;
   plannedEndAt: string;
   actualEndAt?: string;
+  recordingStatus?: string;
+  autoRecordingEnabled?: boolean;
   status: string;
   hasMeetSpace: boolean;
   canJoin: boolean;

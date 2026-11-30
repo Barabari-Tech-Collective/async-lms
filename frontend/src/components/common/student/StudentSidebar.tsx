@@ -213,6 +213,7 @@ export default function StudentSidebar({
               {[
                 { label: 'Dashboard', path: attendancePath },
                 { label: 'Classes', path: `${attendancePath}/classes` },
+                { label: 'Recordings', path: `${attendancePath}/recordings` },
               ].map((item) => {
                 const isSubActive = pathname === item.path;
                 return (

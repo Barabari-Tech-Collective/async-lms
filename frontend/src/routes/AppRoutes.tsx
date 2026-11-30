@@ -180,6 +180,9 @@ const AttendanceDashboard = lazyWithRetry(
 const FacilitatorClasses = lazyWithRetry(
   () => import('@/pages/dashboard/facilitator/classes/FacilitatorClasses'),
 );
+const ClassRecordings = lazyWithRetry(
+  () => import('@/pages/dashboard/shared/attendance/ClassRecordings'),
+);
 
 // ---------- Router ----------
 
@@ -235,6 +238,7 @@ const router = createBrowserRouter([
               { path: 'analytics', element: <StudentAnalytics /> },
               { path: 'attendance', element: <StudentAttendanceDashboard /> },
               { path: 'attendance/classes', element: <StudentClasses /> },
+              { path: 'attendance/recordings', element: <ClassRecordings /> },
               { path: 'resume-builder', element: <ResumeBuilder /> },
               { path: 'courses', element: <MyCourses /> },
               {
@@ -280,6 +284,7 @@ const router = createBrowserRouter([
               { path: 'students', element: <FacilitatorStudents /> },
               { path: 'attendance', element: <AttendanceDashboard /> },
               { path: 'attendance/classes', element: <FacilitatorClasses /> },
+              { path: 'attendance/recordings', element: <ClassRecordings facilitator /> },
               { path: 'assignments', element: <AssignmentManagement /> },
               { path: 'assignment-management', element: <AssignmentManagement /> },
               { path: 'create-assignment', element: <CreateAssignment /> },

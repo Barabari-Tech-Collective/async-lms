@@ -10,9 +10,32 @@ export type StudentClass = UpcomingClass & {
   meetIdentityStatus: string | null;
 };
 
-export async function listStudentClasses(page: number) {
+export type ClassRecordingStatus = {
+  status: string;
+  classTitle: string;
+  subjectTitle: string;
+  scheduledStartAt: string;
+  plannedEndAt: string;
+  autoRecordingEnabled: boolean;
+  classEnded: boolean;
+  lastCheckedAt: string | null;
+  canRefetch: boolean;
+  diagnostic?: { code: string; message: string } | null;
+  clips: { id: string; started_at: string | null; ended_at: string | null }[];
+};
+
+export async function getClassRecordingStatus(id: string) {
+  const { data } = await api.get<{ data: ClassRecordingStatus }>(`/classes/${id}/recordings`);
+  return data.data;
+}
+
+export async function listStudentClasses(
+  page: number,
+  recordings = false,
+  status: 'all' | 'upcoming' = 'all',
+) {
   const { data } = await api.get<{ data: StudentClass[]; pagination: Pagination }>('/classes/student', {
-    params: { page },
+    params: { page, status, ...(recordings && { recordings: true }) },
   });
   return data;
 }
@@ -44,9 +67,9 @@ export function classError(error: unknown) {
     || (error instanceof Error ? error.message : 'Something went wrong. Please try again.');
 }
 
-export async function listClasses(status: ClassFilter, page: number) {
+export async function listClasses(status: ClassFilter, page: number, recordings = false) {
   const { data } = await api.get<{ data: UpcomingClass[]; pagination: Pagination }>('/classes', {
-    params: { status, page },
+    params: { status, page, ...(recordings && { recordings: true }) },
   });
   return data;
 }

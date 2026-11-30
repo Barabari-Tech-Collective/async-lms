@@ -1,0 +1,95 @@
+const pool = require('../config/pg');
+const { getFile } = require('./googleDrive.service');
+const { GoogleMeetError } = require('./googleMeet.service');
+
+async function syncRecordings(meetJob, service) {
+  const id = meetJob.class_id;
+  const { rows: [item] } = await pool.query('SELECT * FROM classes WHERE id = $1', [id]);
+  if (!item?.actual_end_at || item.status === 'cancelled') return;
+  await pool.query('UPDATE classes SET recording_checked_at = NOW() WHERE id = $1', [id]);
+  let conference = item.conference_record_name;
+  if (!conference) {
+    const code = getMeetingCode(item.meet_uri);
+    if (!code || !/^[a-z-]+$/i.test(code)) throw new GoogleMeetError('Invalid Meet code');
+    const records = await service.listConferenceRecords({ filter: `space.meeting_code = "${code}"` });
+    const selected = selectConferenceRecord(records, item);
+    if (selected) {
+      const { rows: [saved] } = await pool.query(
+        `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2)
+           WHERE id = $1 RETURNING conference_record_name`, [id, selected.name],
+      );
+      conference = saved.conference_record_name;
+    }
+  }
+  const recordings = conference ? await service.listRecordings(conference) : [];
+  if (!recordings.length) {
+    const error = new GoogleMeetError('No Meet recording found yet', { retryable: true });
+    error.noRecording = true;
+    throw error;
+  }
+  let pending = false;
+  for (const recording of recordings) {
+    const file = recording.driveDestination?.file;
+    const ready = recording.state === 'FILE_GENERATED' && Boolean(file);
+    const metadata = ready ? (await getFile(service, file)).data : null;
+    if (metadata && (metadata.trashed || metadata.capabilities?.canDownload !== true ||
+      !metadata.mimeType?.startsWith('video/'))) {
+      throw new GoogleMeetError('The Drive recording cannot be played');
+    }
+    await pool.query(
+      `INSERT INTO class_recordings (class_id, conference_record_name, meet_recording_name,
+         google_state, drive_file_id, mime_type, size_bytes, started_at, ended_at, available)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT (meet_recording_name) DO UPDATE SET google_state = EXCLUDED.google_state,
+         drive_file_id = EXCLUDED.drive_file_id, mime_type = EXCLUDED.mime_type,
+         size_bytes = EXCLUDED.size_bytes, ended_at = EXCLUDED.ended_at, available = EXCLUDED.available
+       WHERE class_recordings.class_id = EXCLUDED.class_id`,
+      [id, conference, recording.name, recording.state, file, metadata?.mimeType,
+        metadata?.size, recording.startTime, recording.endTime, ready],
+    );
+    pending ||= !ready;
+  }
+  if (pending) throw new GoogleMeetError('Meet is still generating clips', { retryable: true });
+  await pool.query("UPDATE classes SET recording_status = 'available' WHERE id = $1", [id]);
+}
+
+function selectConferenceRecord(records, classRow) {
+  if (classRow.conference_record_name) {
+    return records.find((record) => record.name === classRow.conference_record_name) || null;
+  }
+  const scheduledStart = new Date(classRow.scheduled_start_at).getTime();
+  const actualEnd = new Date(classRow.actual_end_at || Date.now()).getTime();
+  const candidates = records
+    .map((record) => {
+      const start = new Date(record.startTime || record.start_time || 0).getTime();
+      const end = new Date(record.endTime || record.end_time || classRow.actual_end_at || 0).getTime();
+      if (!record.name || !Number.isFinite(start) || !Number.isFinite(end) ||
+          end < scheduledStart || start > actualEnd) {
+        return null;
+      }
+      const overlapStart = Math.max(start, scheduledStart);
+      const overlapEnd = Math.min(end, actualEnd);
+      return {
+        record,
+        overlap: Math.max(overlapEnd - overlapStart, 0),
+        startsAtOrAfterScheduled: start >= scheduledStart,
+      };
+    })
+    .filter(Boolean);
+  const scheduledCandidates = candidates.filter((candidate) => candidate.startsAtOrAfterScheduled);
+  return (scheduledCandidates.length ? scheduledCandidates : candidates)
+    .sort((left, right) => right.overlap - left.overlap)[0]?.record || null;
+}
+
+function getMeetingCode(meetingUri) {
+  try {
+    const url = new URL(meetingUri);
+    return url.hostname === 'meet.google.com'
+      ? url.pathname.replace(/^\/+/, '').split('/')[0]
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { syncRecordings, selectConferenceRecord, getMeetingCode };

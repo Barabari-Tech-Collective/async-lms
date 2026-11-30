@@ -58,6 +58,19 @@ function safeClass(row) {
   };
 }
 
+// Keep the recordings tab focused on ended classes that either have a playable
+// clip or are still inside the post-class discovery window.
+const recordingsFilter = (includeRecovery = false) => `AND c.status <> 'cancelled'
+  AND c.actual_end_at IS NOT NULL
+  AND (
+    c.recording_status = 'processing'
+    ${includeRecovery ? "OR (c.meet_space_name IS NOT NULL AND c.recording_status IN ('not_enabled', 'not_found', 'failed'))" : ''}
+    OR EXISTS (
+      SELECT 1 FROM class_recordings cr
+       WHERE cr.class_id = c.id AND cr.available
+    )
+  )`;
+
 exports.create = async (req, res) => {
   const startedAt = Date.now();
   try {
@@ -146,6 +159,10 @@ exports.getOne = async (req, res) => {
       if (!enrollment.rowCount) return res.status(403).json({ message: 'You are not enrolled in this class' });
     }
     const data = { ...safeClass(row), subjectTitle: row.subject_title, rosterCount: row.roster_count };
+    if (isStudent || isOwnerFacilitator) {
+      data.recordingStatus = row.recording_status;
+      data.autoRecordingEnabled = row.recording_auto_enabled;
+    }
     if (req.user.role === 'admin' || req.user.role === 'facilitator') {
       data.canJoin = ['scheduled', 'active'].includes(row.status) &&
         getFacilitatorJoinState(row) === 'joinable';
@@ -195,10 +212,23 @@ exports.getOne = async (req, res) => {
   }
 };
 
+const upcomingClassesFilter = `AND (
+  c.status IN ('active', 'ending')
+  OR (
+    c.status IN ('creating', 'scheduled')
+    AND c.planned_end_at + c.grace_period_minutes * INTERVAL '1 minute' > NOW()
+  )
+)`;
+const upcomingClassesOrder = `(c.scheduled_start_at < NOW()) ASC,
+  CASE WHEN c.scheduled_start_at >= NOW() THEN c.scheduled_start_at END ASC,
+  c.scheduled_start_at DESC, c.id ASC`;
+const recentClassesOrder = 'c.scheduled_start_at DESC, c.id DESC';
+
 exports.listStudentClasses = async (req, res) => {
   if (req.user?.role !== 'student') return res.status(403).json({ message: 'Student access required' });
   try {
     const { page, limit, offset } = getPagination(req, 20);
+    const upcoming = req.query.status === 'upcoming' && req.query.recordings !== 'true';
     const result = await pool.query(
       `SELECT c.*, s.name AS subject_title, u.full_name AS facilitator_name,
               sgi.status AS identity_status,
@@ -210,7 +240,9 @@ exports.listStudentClasses = async (req, res) => {
          LEFT JOIN student_google_identities sgi
            ON sgi.student_id = cs.student_id AND sgi.status <> 'revoked'
         WHERE cs.student_id = $1
-        ORDER BY c.scheduled_start_at DESC, c.id DESC
+          ${req.query.recordings === 'true' ? recordingsFilter() : ''}
+          ${upcoming ? upcomingClassesFilter : ''}
+        ORDER BY ${upcoming ? upcomingClassesOrder : recentClassesOrder}
         LIMIT $2 OFFSET $3`,
       [req.user.id, limit, offset],
     );
@@ -221,6 +253,8 @@ exports.listStudentClasses = async (req, res) => {
         const joinState = getJoinState(row);
         return {
           ...safeClass(row),
+          recordingStatus: row.recording_status,
+          autoRecordingEnabled: row.recording_auto_enabled,
           subjectTitle: row.subject_title,
           facilitatorName: row.facilitator_name,
           meetIdentityStatus: row.identity_status || null,
@@ -237,6 +271,9 @@ exports.listStudentClasses = async (req, res) => {
 
 exports.listClasses = async (req, res) => {
   try {
+    if (req.query.recordings === 'true' && req.user.role !== 'facilitator') {
+      return res.status(403).json({ message: 'Facilitator access required' });
+    }
     const { page, limit, offset } = getPagination(req, 15);
     const statusFilter = String(req.query.status || '').trim().toLowerCase();
     const params = [];
@@ -247,13 +284,7 @@ exports.listClasses = async (req, res) => {
     }
     let statusClause = '';
     if (statusFilter === 'upcoming') {
-      statusClause = `AND (
-        c.status IN ('active', 'ending')
-        OR (
-          c.status IN ('creating', 'scheduled')
-          AND c.planned_end_at + c.grace_period_minutes * INTERVAL '1 minute' > NOW()
-        )
-      )`;
+      statusClause = upcomingClassesFilter;
     } else if (statusFilter === 'past') {
       statusClause = `AND c.status IN ('ended', 'sync_pending', 'processing', 'cancelled', 'failed')`;
     } else if (statusFilter && statusFilter !== 'all') {
@@ -274,7 +305,8 @@ exports.listClasses = async (req, res) => {
         WHERE true
           ${ownerClause}
           ${statusClause}
-        ORDER BY c.scheduled_start_at ${statusFilter === 'upcoming' ? 'ASC' : 'DESC'}, c.id ${statusFilter === 'upcoming' ? 'ASC' : 'DESC'}
+          ${req.query.recordings === 'true' ? recordingsFilter(true) : ''}
+        ORDER BY ${statusFilter === 'upcoming' ? upcomingClassesOrder : recentClassesOrder}
         LIMIT $${limitIndex} OFFSET $${offsetIndex}`,
       params,
     );
@@ -284,6 +316,9 @@ exports.listClasses = async (req, res) => {
       success: true,
       data: result.rows.map((row) => ({
         ...safeClass(row),
+        ...(req.user.role === 'facilitator' && {
+          recordingStatus: row.recording_status, autoRecordingEnabled: row.recording_auto_enabled,
+        }),
         subjectTitle: row.subject_title,
         ...(statusFilter === 'upcoming' && {
           canJoin: ['scheduled', 'active'].includes(row.status) &&

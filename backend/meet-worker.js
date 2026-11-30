@@ -23,6 +23,8 @@ const {
 } = require('./services/attendance.service');
 const pool = require('./config/pg');
 const { normalizeMeetUserId } = require('./utils/meetIdentity');
+const { syncRecordings, selectConferenceRecord, getMeetingCode } = require('./services/meetArtifacts.service');
+const { recordingFailureCode } = require('./services/recordingDiagnostics');
 
 const WORKER_CONCURRENCY = parseInt(
   process.env.MEET_WORKER_CONCURRENCY || '2',
@@ -30,7 +32,6 @@ const WORKER_CONCURRENCY = parseInt(
 );
 const MAX_RETRY_DELAY_MS = 30 * 60 * 1000;
 const ATTENDANCE_SYNC_DELAY_MS = 30 * 1000;
-const CONFERENCE_PRESTART_WINDOW_MS = 5 * 60 * 1000;
 const PARTICIPANT_SESSION_CONCURRENCY = 5;
 
 let googleMeetService;
@@ -104,6 +105,22 @@ async function processMeetJob(job) {
     const retryable =
       (error instanceof GoogleMeetError && error.retryable) ||
       isTransientInfrastructureError(error);
+    if (claimedJob.operation === 'sync_recordings') {
+      const delays = [3, 5, 10, 10];
+      const delay = delays[claimedJob.attempt_count - 1];
+      if (retryable && delay) {
+        await markMeetJobRetrying(claimedJob.id, error, delay * 60 * 1000);
+        return;
+      }
+      await pool.query(
+        `UPDATE classes SET recording_status = CASE
+           WHEN EXISTS (SELECT 1 FROM class_recordings WHERE class_id = $1 AND available) THEN 'available'
+           ELSE $2 END, recording_checked_at = NOW() WHERE id = $1`,
+        [claimedJob.class_id, error.noRecording ? 'not_found' : 'failed'],
+      );
+      await markMeetJobFailed(claimedJob.id, recordingFailureCode(error));
+      return;
+    }
     const retryDelay = Math.min(
       5000 * 2 ** Math.max(claimedJob.attempt_count - 1, 0),
       MAX_RETRY_DELAY_MS,
@@ -137,6 +154,8 @@ async function executeOperation(meetJob) {
       return endMeetSpace(meetJob, service);
     case 'sync_meet_sessions':
       return syncMeetSessions(meetJob, service);
+    case 'sync_recordings':
+      return syncRecordings(meetJob, service);
     case 'cleanup_memberships':
       throw new Error(`Meet operation is not implemented in Phase 2: ${meetJob.operation}`);
     case 'calculate_attendance':
@@ -165,7 +184,7 @@ async function createMeetSpace(meetJob, service) {
   let space = existing;
   if (!space.meet_space_name || !space.meet_uri) {
     const createStartedAt = Date.now();
-    space = await service.createSpace();
+    space = await service.createRecordingSpace();
     logTiming('create_meet_space', meetJob.class_id, 'google_meet_create', createStartedAt);
     if (!space.name || !space.meetingUri) {
       throw new Error('Google Meet returned an incomplete space response');
@@ -191,6 +210,10 @@ async function createMeetSpace(meetJob, service) {
     space = { name: space.meet_space_name, meetingUri: space.meet_uri };
   }
 
+  const recordingStartedAt = Date.now();
+  await service.ensureAutoRecording(space);
+  logTiming('create_meet_space', meetJob.class_id, 'google_meet_recording_confirmed', recordingStartedAt);
+
   const cohostStartedAt = Date.now();
   try {
     await service.addCohost(space.name, existing.facilitator_email);
@@ -198,25 +221,25 @@ async function createMeetSpace(meetJob, service) {
       facilitatorEmail: existing.facilitator_email,
     });
   } catch (error) {
-    const retryable =
-      (error instanceof GoogleMeetError && error.retryable) ||
-      isTransientInfrastructureError(error);
-    if (retryable) throw error;
-
-    console.warn(JSON.stringify({
+    console.error(JSON.stringify({
       component: 'meet-worker',
       operation: 'create_meet_space',
       classId: meetJob.class_id,
-      stage: 'google_meet_cohost_non_blocking_failure',
+      stage: 'google_meet_cohost_failure',
       facilitatorEmail: existing.facilitator_email,
       error: error.message,
     }));
+    // Automatic recording starts when an eligible host/co-host joins. Do not
+    // publish this class as ready when the facilitator co-host setup failed.
+    throw error;
   }
 
   const updateStartedAt = Date.now();
   const updateResult = await pool.query(
     `UPDATE classes
         SET status = 'scheduled',
+            recording_status = 'scheduled',
+            recording_auto_enabled = TRUE,
             updated_at = NOW()
       WHERE id = $1
         AND status = 'creating'`,
@@ -287,13 +310,23 @@ async function endMeetSpace(meetJob, service) {
 
   const updateStartedAt = Date.now();
   const endResult = await pool.query(
-    `UPDATE classes
+    `WITH closed AS (
+       UPDATE classes
         SET actual_end_at = COALESCE(actual_end_at, NOW()),
             status = 'sync_pending',
+            recording_status = CASE WHEN recording_status = 'scheduled'
+              THEN 'processing' ELSE recording_status END,
             updated_at = NOW()
       WHERE id = $1
         AND status <> 'cancelled'
-      RETURNING actual_end_at`,
+       RETURNING id, actual_end_at, recording_status
+     ), recording_job AS (
+       INSERT INTO meet_jobs (class_id, operation, idempotency_key, available_at)
+       SELECT id, 'sync_recordings', 'class:' || id || ':sync-recordings',
+              actual_end_at + INTERVAL '2 minutes'
+         FROM closed WHERE recording_status = 'processing'
+       ON CONFLICT (idempotency_key) DO NOTHING
+     ) SELECT actual_end_at FROM closed`,
     [meetJob.class_id],
   );
   logTiming('end_meet_space', meetJob.class_id, 'class_persist', updateStartedAt);
@@ -345,10 +378,14 @@ async function syncMeetSessions(meetJob, service) {
   if (conferenceRecords.length > 1) {
     console.warn(`[meet-worker] Multiple conference records matched class ${meetJob.class_id}; selected ${selected.name}`);
   }
-  await pool.query(
-    `UPDATE classes SET conference_record_name = $2, updated_at = NOW() WHERE id = $1`,
+  const { rows: [savedConference] } = await pool.query(
+    `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2), updated_at = NOW()
+       WHERE id = $1 RETURNING conference_record_name`,
     [meetJob.class_id, selected.name],
   );
+  if (savedConference.conference_record_name !== selected.name) {
+    selected.name = savedConference.conference_record_name;
+  }
   const participants = await service.listParticipants(selected.name);
   logTiming('sync_meet_sessions', meetJob.class_id, 'participants', startedAt, {
     count: participants.length,
@@ -374,35 +411,6 @@ async function syncMeetSessions(meetJob, service) {
   );
   logTiming('sync_meet_sessions', meetJob.class_id, 'total', startedAt);
   return selected;
-}
-
-function selectConferenceRecord(records, classRow) {
-  if (classRow.conference_record_name) {
-    return records.find((record) => record.name === classRow.conference_record_name) || null;
-  }
-  const scheduledStart = new Date(classRow.scheduled_start_at).getTime();
-  const actualEnd = new Date(classRow.actual_end_at || Date.now()).getTime();
-  const earliestStart = scheduledStart - CONFERENCE_PRESTART_WINDOW_MS;
-  const candidates = records
-    .map((record) => {
-      const start = new Date(record.startTime || record.start_time || 0).getTime();
-      const end = new Date(record.endTime || record.end_time || classRow.actual_end_at || 0).getTime();
-      if (!record.name || !Number.isFinite(start) || !Number.isFinite(end) ||
-          end < scheduledStart || start > actualEnd) {
-        return null;
-      }
-      const overlapStart = Math.max(start, scheduledStart);
-      const overlapEnd = Math.min(end, actualEnd);
-      return {
-        record,
-        overlap: Math.max(overlapEnd - overlapStart, 0),
-        startsAtOrAfterScheduled: start >= scheduledStart,
-      };
-    })
-    .filter(Boolean);
-  const scheduledCandidates = candidates.filter((candidate) => candidate.startsAtOrAfterScheduled);
-  return (scheduledCandidates.length ? scheduledCandidates : candidates)
-    .sort((left, right) => right.overlap - left.overlap)[0]?.record || null;
 }
 
 function getParticipantDisplayName(participant) {
@@ -577,17 +585,6 @@ function isTransientInfrastructureError(error) {
     '55P03',
     '40001',
   ].includes(error?.code);
-}
-
-function getMeetingCode(meetingUri) {
-  try {
-    const url = new URL(meetingUri);
-    return url.hostname === 'meet.google.com'
-      ? url.pathname.replace(/^\/+/, '').split('/')[0]
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 const worker = new Worker(MEET_QUEUE_NAME, processMeetJob, {
