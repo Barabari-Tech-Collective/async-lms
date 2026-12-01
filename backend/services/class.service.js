@@ -4,7 +4,17 @@ const { createMeetJob } = require('./meetJob.service');
 const { enqueueMeetJob } = require('./meetQueue.service');
 
 const ONE_MINUTE_MS = 60 * 1000;
+const MAX_CLASS_DURATION_MS = 24 * 60 * ONE_MINUTE_MS;
+const START_PAST_GRACE_MS = 2 * ONE_MINUTE_MS;
 const FACILITATOR_PRESTART_MINUTES = 5;
+
+function createHttpError(status, message, field, errors) {
+  const error = new Error(message);
+  error.status = status;
+  if (field) error.field = field;
+  if (errors) error.errors = errors;
+  return error;
+}
 
 function normalizeIds(values) {
   return [...new Set((Array.isArray(values) ? values : []).map(String))];
@@ -14,42 +24,90 @@ function isUuid(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-function parseDate(value, field) {
+function parseDate(value, field, label) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) {
-    const error = new Error(`${field} must be a valid date`);
-    error.status = 400;
-    throw error;
+    throw createHttpError(400, `${label} must be a valid date and time.`, field);
   }
   return date;
 }
 
-function validateSchedule(startValue, endValue) {
-  const start = parseDate(startValue, 'scheduledStartAt');
-  const end = parseDate(endValue, 'plannedEndAt');
+function validateTitle(value) {
+  const title = typeof value === 'string' ? value.trim() : '';
+  if (!title) {
+    throw createHttpError(400, 'Class title is required.', 'title');
+  }
+  if (title.length > 200) {
+    throw createHttpError(400, 'Class title must be 200 characters or fewer.', 'title');
+  }
+  return title;
+}
+
+function validateSchedule(startValue, endValue, { requireFutureStart = false } = {}) {
+  const start = parseDate(startValue, 'scheduledStartAt', 'Start time');
+  const end = parseDate(endValue, 'plannedEndAt', 'End time');
+  if (requireFutureStart && start.getTime() < Date.now() - START_PAST_GRACE_MS) {
+    throw createHttpError(400, 'Start time cannot be in the past.', 'scheduledStartAt');
+  }
   if (end <= start) {
-    const error = new Error('plannedEndAt must be after scheduledStartAt');
-    error.status = 400;
-    throw error;
+    throw createHttpError(400, 'End time must be after the start time.', 'plannedEndAt');
+  }
+  if (end.getTime() - start.getTime() > MAX_CLASS_DURATION_MS) {
+    throw createHttpError(400, 'Class duration cannot exceed 24 hours.', 'plannedEndAt');
   }
   return { start, end };
 }
 
+function parseNumericInput(value, fallback) {
+  if (value === undefined) return fallback;
+  if (value === null || typeof value === 'boolean') return Number.NaN;
+  if (typeof value === 'string' && !value.trim()) return Number.NaN;
+  return Number(value);
+}
+
 function validateThreshold(value, fallback = 70) {
-  const threshold = value === undefined ? fallback : Number(value);
+  const threshold = parseNumericInput(value, fallback);
   if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) {
-    const error = new Error('attendanceThresholdPercent must be between 0 and 100');
-    error.status = 400;
-    throw error;
+    throw createHttpError(
+      400,
+      'Attendance threshold must be between 0 and 100.',
+      'attendanceThresholdPercent',
+    );
   }
   return threshold;
 }
 
 function requireUuid(value, field) {
   if (!isUuid(String(value || ''))) {
-    const error = new Error(`${field} must be a valid UUID`);
-    error.status = 400;
-    throw error;
+    const message =
+      field === 'subjectId'
+        ? 'Please select a valid course.'
+        : `${field} must be a valid UUID`;
+    throw createHttpError(400, message, field);
+  }
+}
+
+async function assertUniqueClassTitle(client, subjectId, title, excludeClassId = null) {
+  const normalized = title.trim().toLowerCase();
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [
+    `class-title:${subjectId}:${normalized}`,
+  ]);
+  const duplicate = await client.query(
+    `SELECT id
+       FROM classes
+      WHERE subject_id = $1
+        AND LOWER(TRIM(title)) = $2
+        AND status NOT IN ('cancelled', 'failed')
+        AND ($3::uuid IS NULL OR id <> $3)
+      LIMIT 1`,
+    [subjectId, normalized, excludeClassId],
+  );
+  if (duplicate.rowCount) {
+    throw createHttpError(
+      409,
+      'A class with this title already exists for this course.',
+      'title',
+    );
   }
 }
 
@@ -86,9 +144,11 @@ async function verifySubjectAccess(client, facilitatorId, subjectId, isAdmin) {
 async function getEligibleStudents(client, subjectId, studentIds) {
   const ids = normalizeIds(studentIds);
   if (!ids.length || ids.some((id) => !isUuid(id))) {
-    const error = new Error('studentIds must contain at least one valid student UUID');
-    error.status = 400;
-    throw error;
+    throw createHttpError(
+      400,
+      'At least one enrolled student is required for this course.',
+      'subjectId',
+    );
   }
   const result = await client.query(
     `SELECT u.id, u.full_name
@@ -102,9 +162,11 @@ async function getEligibleStudents(client, subjectId, studentIds) {
   const found = new Set(result.rows.map((row) => row.id));
   const invalid = ids.filter((id) => !found.has(id));
   if (invalid.length) {
-    const error = new Error('Every selected student must be active and enrolled in the selected subject');
-    error.status = 400;
-    throw error;
+    throw createHttpError(
+      400,
+      'Every selected student must be active and enrolled in the selected course.',
+      'subjectId',
+    );
   }
   return result.rows;
 }
@@ -112,7 +174,10 @@ async function getEligibleStudents(client, subjectId, studentIds) {
 async function createClass({ facilitatorId, isAdmin, input }) {
   const startedAt = Date.now();
   requireUuid(input.subjectId, 'subjectId');
-  const { start, end } = validateSchedule(input.scheduledStartAt, input.plannedEndAt);
+  const title = validateTitle(input.title);
+  const { start, end } = validateSchedule(input.scheduledStartAt, input.plannedEndAt, {
+    requireFutureStart: true,
+  });
   const threshold = validateThreshold(input.attendanceThresholdPercent);
   const gracePeriodMinutes = validateGracePeriod(input.gracePeriodMinutes);
   const idempotencyKey = String(input.idempotencyKey || crypto.randomUUID()).trim();
@@ -153,6 +218,7 @@ async function createClass({ facilitatorId, isAdmin, input }) {
     }
 
     const subject = await verifySubjectAccess(client, facilitatorId, input.subjectId, isAdmin);
+    await assertUniqueClassTitle(client, input.subjectId, title);
     const students = await getEligibleStudents(client, input.subjectId, input.studentIds);
     const classResult = await client.query(
       `INSERT INTO classes
@@ -164,7 +230,7 @@ async function createClass({ facilitatorId, isAdmin, input }) {
       [
         input.subjectId,
         facilitatorId,
-        String(input.title || subject.title || subject.name || '').trim(),
+        title,
         start,
         end,
         threshold,
@@ -245,7 +311,12 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
     const { start, end } = validateSchedule(
       input.scheduledStartAt || row.scheduled_start_at,
       input.plannedEndAt || row.planned_end_at,
+      { requireFutureStart: input.scheduledStartAt !== undefined },
     );
+    const nextTitle = input.title === undefined ? null : validateTitle(input.title);
+    if (nextTitle !== null) {
+      await assertUniqueClassTitle(client, row.subject_id, nextTitle, classId);
+    }
     const threshold = validateThreshold(
       input.attendanceThresholdPercent,
       Number(row.attendance_threshold_percent),
@@ -312,7 +383,7 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
               updated_at = NOW()
         WHERE id = $1
         RETURNING *`,
-      [classId, input.title === undefined ? null : String(input.title).trim(), start, end, threshold, gracePeriodMinutes],
+      [classId, nextTitle, start, end, threshold, gracePeriodMinutes],
     );
     await client.query('COMMIT');
     console.info(JSON.stringify({
@@ -355,11 +426,13 @@ function getFacilitatorJoinState(row, now = new Date()) {
 }
 
 function validateGracePeriod(value, fallback = 30) {
-  const minutes = value === undefined ? fallback : Number(value);
+  const minutes = parseNumericInput(value, fallback);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 24 * 60) {
-    const error = new Error('gracePeriodMinutes must be a whole number between 1 and 1440');
-    error.status = 400;
-    throw error;
+    throw createHttpError(
+      400,
+      'Grace period must be a whole number between 1 and 1440 minutes.',
+      'gracePeriodMinutes',
+    );
   }
   return minutes;
 }
@@ -369,6 +442,9 @@ module.exports = {
   FACILITATOR_PRESTART_MINUTES,
   createClass,
   updateClass,
+  validateTitle,
+  validateSchedule,
+  validateThreshold,
   validateGracePeriod,
   getJoinState,
   getFacilitatorJoinState,

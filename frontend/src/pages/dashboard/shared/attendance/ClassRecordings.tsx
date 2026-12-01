@@ -955,7 +955,7 @@ function RecordingDetails({
                 >
                   Part {index + 1}
                   {clip.started_at
-                    ? ` · ${new Date(clip.started_at).toLocaleTimeString(undefined, { timeStyle: 'short' })}`
+                    ? ` · ${new Date(clip.started_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', hour12: true })}`
                     : ''}
                 </Button>
               );

@@ -21,7 +21,34 @@ const meetQueue = new Queue(MEET_QUEUE_NAME, {
   connection: redisConnection,
 });
 
+const ENQUEUE_TIMEOUT_MS = parseInt(process.env.MEET_ENQUEUE_TIMEOUT_MS || '1500', 10);
+
+function waitForRedisReady(timeoutMs) {
+  if (redisConnection.status === 'ready') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      redisConnection.off('ready', onReady);
+      resolve(ok);
+    };
+    const onReady = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    redisConnection.once('ready', onReady);
+  });
+}
+
 async function enqueueMeetJob(meetJob, options = {}) {
+  const ready = await waitForRedisReady(ENQUEUE_TIMEOUT_MS);
+  if (!ready) {
+    console.warn(
+      `[meet-queue] Redis unavailable (status=${redisConnection.status}); skipping immediate enqueue for meetJob=${meetJob.id} (${meetJob.operation}). Job remains in DB outbox.`,
+    );
+    return null;
+  }
+
   return meetQueue.add(
     meetJob.operation,
     { meetJobId: meetJob.id },

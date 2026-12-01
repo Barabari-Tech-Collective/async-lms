@@ -17,6 +17,7 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -922,10 +923,9 @@ export default function CreateAssignment() {
 
               <div className='space-y-1.5'>
                 <Label className='text-xs sm:text-sm text-slate-600'>Deadline</Label>
-                <Input
-                  type='datetime-local'
+                <DateTimePicker
                   value={deadline}
-                  onChange={(e) => setDeadline(e.target.value)}
+                  onChange={setDeadline}
                   className='text-xs sm:text-sm h-10'
                 />
               </div>

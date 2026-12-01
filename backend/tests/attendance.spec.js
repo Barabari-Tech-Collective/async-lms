@@ -78,5 +78,24 @@ test('missing conference data produces a retryable error', () => {
   const error = createConferenceNotReadyError('class-1');
 
   assert.equal(error.retryable, true);
+  assert.equal(error.noConferenceRecord, true);
   assert.match(error.message, /Google Meet data may not be ready/);
+});
+
+test('calculateAttendanceMetrics marks all students absent when nobody joined before planned end', () => {
+  const result = calculateAttendanceMetrics(
+    classRow({
+      scheduled_start_at: '2026-01-01T10:00:00.000Z',
+      actual_end_at: '2026-01-01T09:55:00.000Z',
+    }),
+    [{ student_id: 'student-1' }],
+    [],
+  );
+
+  assert.deepEqual(result[0], {
+    studentId: 'student-1',
+    attendedMinutes: 0,
+    attendancePercentage: 0,
+    attendanceStatus: 'absent',
+  });
 });

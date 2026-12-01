@@ -67,6 +67,16 @@ export function classError(error: unknown) {
     || (error instanceof Error ? error.message : 'Something went wrong. Please try again.');
 }
 
+export function classErrorDetails(error: unknown): { message: string; field?: string } {
+  if (isAxiosError<{ message?: string; field?: string }>(error) && error.response?.data) {
+    return {
+      message: error.response.data.message || classError(error),
+      field: error.response.data.field,
+    };
+  }
+  return { message: classError(error) };
+}
+
 export async function listClasses(status: ClassFilter, page: number, recordings = false) {
   const { data } = await api.get<{ data: UpcomingClass[]; pagination: Pagination }>('/classes', {
     params: { status, page, ...(recordings && { recordings: true }) },
@@ -101,11 +111,11 @@ export async function createScheduledClass(input: {
   gracePeriodMinutes: number;
   idempotencyKey: string;
 }) {
-  await api.post('/classes', input);
+  await api.post('/classes', input, { timeout: 15000 });
 }
 
 export async function endScheduledClass(id: string) {
-  await api.post(`/classes/${id}/end`);
+  await api.post(`/classes/${id}/end`, undefined, { timeout: 15000 });
 }
 
 export async function getClassDetails(id: string, page: number) {
@@ -119,6 +129,7 @@ export async function getClassAttendance(id: string, page: number) {
   const { data } = await api.get<{
     ready: boolean;
     data: {
+      hasConferenceRecord?: boolean;
       attendance: AttendanceRow[];
       anonymousUsers: { displayName: string; participantType: string; joinedAt: string; leftAt: string | null }[];
     };

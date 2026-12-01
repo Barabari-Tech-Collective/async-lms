@@ -21,7 +21,10 @@ import {
   ClassPagination,
 } from '@/components/common/classes/ClassUi';
 import { ClassRecordingStatus } from '@/components/common/classes/ClassRecordingStatus';
-import { formatScheduleRange } from '@/utils/classSchedule';
+import {
+  formatDurationMinutes,
+  formatScheduleRange,
+} from '@/utils/classSchedule';
 import { Button, buttonVariants } from '@/components/ui/button';
 import {
   Dialog,
@@ -201,10 +204,7 @@ function PersonalAttendance({
                 },
                 {
                   label: 'Total attended',
-                  value:
-                    details.summary.attendedMinutes == null
-                      ? '—'
-                      : `${details.summary.attendedMinutes} min`,
+                  value: formatDurationMinutes(details.summary.attendedMinutes),
                 },
                 {
                   label: 'Attendance',

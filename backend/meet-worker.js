@@ -131,12 +131,24 @@ async function processMeetJob(job) {
       throw error;
     }
 
+    if (claimedJob.operation === 'sync_meet_sessions' && error.noConferenceRecord) {
+      await finalizeNoConferenceAttendance(claimedJob.class_id);
+      await markMeetJobSucceeded(claimedJob.id);
+      console.info(JSON.stringify({
+        component: 'meet-worker',
+        operation: 'sync_meet_sessions',
+        classId: claimedJob.class_id,
+        stage: 'finalized_no_conference',
+      }));
+      return;
+    }
+
     await markMeetJobFailed(claimedJob.id, error);
     if (claimedJob.operation === 'sync_meet_sessions') {
       await pool.query(
         `UPDATE classes
             SET status = 'failed', updated_at = NOW()
-          WHERE id = $1 AND status = 'processing'`,
+          WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
         [claimedJob.class_id],
       );
     }
@@ -365,7 +377,9 @@ async function syncMeetSessions(meetJob, service) {
   const selected = selectConferenceRecord(conferenceRecords, result.rows[0]);
   if (!selected) {
     const error = createConferenceNotReadyError(meetJob.class_id);
-    throw new GoogleMeetError(error.message, { retryable: error.retryable });
+    const meetError = new GoogleMeetError(error.message, { retryable: error.retryable });
+    meetError.noConferenceRecord = Boolean(error.noConferenceRecord);
+    throw meetError;
   }
   const processingResult = await pool.query(
     `UPDATE classes SET status = 'processing', updated_at = NOW()
@@ -514,6 +528,16 @@ async function ensureSessionSyncQueued(classId) {
     return;
   }
   await enqueueSessionSync(classId);
+}
+
+async function finalizeNoConferenceAttendance(classId) {
+  await calculateAttendance(classId);
+  await pool.query(
+    `UPDATE classes
+        SET status = 'ended', updated_at = NOW()
+      WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
+    [classId],
+  );
 }
 
 async function calculateAttendance(classId) {

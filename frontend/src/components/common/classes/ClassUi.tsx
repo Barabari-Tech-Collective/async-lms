@@ -9,7 +9,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
-import { formatClassDateTime } from '@/utils/classSchedule';
+import {
+  formatClassDateTime,
+  formatDurationMinutes,
+} from '@/utils/classSchedule';
 
 export function ClassPagination({
   page,
@@ -124,14 +127,16 @@ export function AttendanceSessionsTable({
               <TableCell className='font-medium'>
                 {session.sessionIndex}
               </TableCell>
-              <TableCell>{formatClassDateTime(session.joinedAt)}</TableCell>
-              <TableCell>{formatClassDateTime(session.leftAt)}</TableCell>
+              <TableCell>
+                {formatClassDateTime(session.joinedAt, { includeSeconds: true })}
+              </TableCell>
+              <TableCell>
+                {formatClassDateTime(session.leftAt, { includeSeconds: true })}
+              </TableCell>
               <TableCell>
                 {formatDuration
                   ? formatDuration(session.durationMinutes)
-                  : session.durationMinutes == null
-                    ? '—'
-                    : `${session.durationMinutes} min`}
+                  : formatDurationMinutes(session.durationMinutes)}
               </TableCell>
             </TableRow>
           ))}
