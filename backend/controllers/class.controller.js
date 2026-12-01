@@ -15,6 +15,8 @@ function sendError(res, error) {
   console.error('[classes]', error);
   return res.status(error.status || 500).json({
     message: error.status ? error.message : 'Unable to process class request',
+    ...(error.status && error.field ? { field: error.field } : {}),
+    ...(error.status && error.errors ? { errors: error.errors } : {}),
   });
 }
 
@@ -667,7 +669,7 @@ exports.attendance = async (req, res) => {
     }
     requireUuid(req.params.id, 'classId');
     const classResult = await pool.query(
-      `SELECT facilitator_id, status FROM classes WHERE id = $1`,
+      `SELECT facilitator_id, status, conference_record_name FROM classes WHERE id = $1`,
       [req.params.id],
     );
     if (!classResult.rowCount) return res.status(404).json({ message: 'Class was not found' });
@@ -764,6 +766,7 @@ exports.attendance = async (req, res) => {
       ready: true,
       status,
       data: {
+        hasConferenceRecord: Boolean(classResult.rows[0].conference_record_name),
         attendance,
         anonymousUsers,
       },

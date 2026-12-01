@@ -23,9 +23,12 @@ import {
 import { ClassRecordingStatus } from '@/components/common/classes/ClassRecordingStatus';
 import {
   formatClassDateTime,
+  formatDurationBetween,
+  formatDurationMinutes,
   formatScheduleRange,
 } from '@/utils/classSchedule';
 import { Button } from '@/components/ui/button';
+import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { Input } from '@/components/ui/input';
 import {
   Dialog,
@@ -48,6 +51,7 @@ import { getFacilitatorAccess } from '@/services/attendance';
 import type { UpcomingClass } from '@/services/attendance';
 import {
   classError,
+  classErrorDetails,
   createScheduledClass,
   endScheduledClass,
   getClassAttendance,
@@ -204,6 +208,34 @@ function QueryError({
   );
 }
 
+type ClassFormField =
+  | 'course'
+  | 'title'
+  | 'start'
+  | 'end'
+  | 'threshold'
+  | 'grace';
+
+type ClassFieldErrors = Partial<Record<ClassFormField, string>>;
+
+const backendFieldMap: Record<string, ClassFormField> = {
+  subjectId: 'course',
+  title: 'title',
+  scheduledStartAt: 'start',
+  plannedEndAt: 'end',
+  attendanceThresholdPercent: 'threshold',
+  gracePeriodMinutes: 'grace',
+};
+
+function FieldError({ id, message }: { id: string; message?: string }) {
+  if (!message) return null;
+  return (
+    <p id={id} className='text-xs font-medium text-rose-600'>
+      {message}
+    </p>
+  );
+}
+
 function CreateClassDialog({
   close,
   created,
@@ -212,7 +244,13 @@ function CreateClassDialog({
   created: () => void;
 }) {
   const [course, setCourse] = useState('');
-  const [validation, setValidation] = useState('');
+  const [title, setTitle] = useState('');
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [threshold, setThreshold] = useState('70');
+  const [grace, setGrace] = useState('30');
+  const [fieldErrors, setFieldErrors] = useState<ClassFieldErrors>({});
+  const [formError, setFormError] = useState('');
   const submission = useRef<{ fingerprint: string; key: string } | null>(null);
   const courses = useQuery({
     queryKey: ['class-courses'],
@@ -227,42 +265,119 @@ function CreateClassDialog({
   const create = useMutation({
     mutationFn: createScheduledClass,
     onSuccess: created,
+    onError: (error) => {
+      const { message, field } = classErrorDetails(error);
+      const mappedField = field ? backendFieldMap[field] : undefined;
+      if (mappedField) {
+        setFieldErrors((prev) => ({ ...prev, [mappedField]: message }));
+        setFormError('');
+      } else {
+        setFormError(message);
+      }
+    },
   });
+
+  function clearFieldError(...fields: ClassFormField[]) {
+    setFormError('');
+    if (create.isError) create.reset();
+    setFieldErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const field of fields) {
+        if (next[field]) {
+          delete next[field];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (
-      create.isPending ||
-      roster.isFetching ||
-      roster.isError ||
-      !roster.data?.length
-    ) {
+    if (create.isPending) return;
+
+    const errors: ClassFieldErrors = {};
+    const trimmedTitle = title.trim();
+    const startDate = start ? new Date(start) : null;
+    const endDate = end ? new Date(end) : null;
+    const startValid = Boolean(startDate && Number.isFinite(startDate.getTime()));
+    const endValid = Boolean(endDate && Number.isFinite(endDate.getTime()));
+
+    if (!course) {
+      errors.course = 'Please select a course.';
+    } else if (roster.isFetching) {
+      errors.course = 'Please wait while enrolled students finish loading.';
+    } else if (roster.isError) {
+      errors.course = 'Unable to load enrolled students. Please retry.';
+    } else if (!roster.data?.length) {
+      errors.course = 'No eligible students are enrolled in this course.';
+    }
+
+    if (!trimmedTitle) {
+      errors.title = 'Class title is required.';
+    } else if (trimmedTitle.length > 200) {
+      errors.title = 'Class title must be 200 characters or fewer.';
+    }
+
+    if (!start) {
+      errors.start = 'Start date and time is required.';
+    } else if (!startValid) {
+      errors.start = 'Enter a valid start date and time.';
+    } else if (startDate!.getTime() < Date.now() - 2 * 60_000) {
+      errors.start = 'Start time cannot be in the past.';
+    }
+
+    if (!end) {
+      errors.end = 'End date and time is required.';
+    } else if (!endValid) {
+      errors.end = 'Enter a valid end date and time.';
+    } else if (startValid && endDate! <= startDate!) {
+      errors.end = 'End time must be after the start time.';
+    } else if (startValid && endDate!.getTime() - startDate!.getTime() > 24 * 60 * 60_000) {
+      errors.end = 'Class duration cannot exceed 24 hours.';
+    }
+
+    const thresholdNum = threshold.trim() ? Number(threshold) : Number.NaN;
+    if (!threshold.trim()) {
+      errors.threshold = 'Attendance threshold is required.';
+    } else if (!Number.isFinite(thresholdNum) || thresholdNum < 0 || thresholdNum > 100) {
+      errors.threshold = 'Enter a percentage between 0 and 100.';
+    }
+
+    const graceNum = grace.trim() ? Number(grace) : Number.NaN;
+    if (!grace.trim()) {
+      errors.grace = 'Grace period is required.';
+    } else if (!Number.isInteger(graceNum) || graceNum < 1 || graceNum > 1440) {
+      errors.grace = 'Enter a whole number between 1 and 1440 minutes.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setFormError('');
       return;
     }
-    const form = new FormData(event.currentTarget);
-    const title = String(form.get('title')).trim();
-    const start = new Date(String(form.get('start')));
-    const end = new Date(String(form.get('end')));
-    if (!title || !Number.isFinite(start.getTime()) || !(end > start)) {
-      setValidation('Enter a title and an end time after the start time.');
-      return;
-    }
+
     const payload = {
-      title,
+      title: trimmedTitle,
       subjectId: course,
-      studentIds: roster.data,
-      scheduledStartAt: start.toISOString(),
-      plannedEndAt: end.toISOString(),
-      attendanceThresholdPercent: Number(form.get('threshold')),
-      gracePeriodMinutes: Number(form.get('grace')),
+      studentIds: roster.data!,
+      scheduledStartAt: startDate!.toISOString(),
+      plannedEndAt: endDate!.toISOString(),
+      attendanceThresholdPercent: thresholdNum,
+      gracePeriodMinutes: graceNum,
     };
     const fingerprint = JSON.stringify(payload);
     if (submission.current?.fingerprint !== fingerprint) {
       submission.current = { fingerprint, key: crypto.randomUUID() };
     }
-    setValidation('');
+    setFieldErrors({});
+    setFormError('');
     create.mutate({ ...payload, idempotencyKey: submission.current.key });
   }
+
+  const invalidInputClass =
+    'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-200';
 
   return (
     <Dialog
@@ -281,15 +396,30 @@ function CreateClassDialog({
             included.
           </DialogDescription>
         </DialogHeader>
-        <form className='space-y-4 pt-1' onSubmit={submit}>
+        <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
           <fieldset disabled={create.isPending} className='grid gap-4'>
-            <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-              Course
+            <div className='grid gap-1.5'>
+              <label
+                htmlFor='schedule-course'
+                className='text-sm font-medium text-slate-700'
+              >
+                Course
+              </label>
               <select
-                required
+                id='schedule-course'
                 value={course}
-                onChange={(event) => setCourse(event.target.value)}
-                className='h-10 rounded-xl border border-slate-200 bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20'
+                aria-invalid={Boolean(fieldErrors.course) || undefined}
+                aria-describedby={
+                  fieldErrors.course ? 'schedule-course-error' : undefined
+                }
+                onChange={(event) => {
+                  setCourse(event.target.value);
+                  clearFieldError('course');
+                }}
+                className={cn(
+                  'h-10 rounded-xl border border-slate-200 bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20',
+                  fieldErrors.course && 'border-rose-400 focus:ring-rose-200',
+                )}
               >
                 <option value=''>
                   {courses.isPending ? 'Loading courses…' : 'Select a course'}
@@ -300,7 +430,11 @@ function CreateClassDialog({
                   </option>
                 ))}
               </select>
-            </label>
+              <FieldError
+                id='schedule-course-error'
+                message={fieldErrors.course}
+              />
+            </div>
             {courses.isError && (
               <QueryError
                 error={courses.error}
@@ -332,69 +466,168 @@ function CreateClassDialog({
                 )}
               </div>
             )}
-            <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-              Class title
-              <Input name='title' required className='h-10 rounded-xl' />
-            </label>
+            <div className='grid gap-1.5'>
+              <label
+                htmlFor='schedule-title'
+                className='text-sm font-medium text-slate-700'
+              >
+                Class title
+              </label>
+              <Input
+                id='schedule-title'
+                name='title'
+                value={title}
+                aria-invalid={Boolean(fieldErrors.title) || undefined}
+                aria-describedby={
+                  fieldErrors.title ? 'schedule-title-error' : undefined
+                }
+                onChange={(event) => {
+                  setTitle(event.target.value);
+                  clearFieldError('title');
+                }}
+                placeholder='e.g. Week 4: REST APIs'
+                className={cn(
+                  'h-10 rounded-xl',
+                  fieldErrors.title && invalidInputClass,
+                )}
+              />
+              <FieldError
+                id='schedule-title-error'
+                message={fieldErrors.title}
+              />
+            </div>
             <p className='text-xs text-slate-500'>
               Times use your device time zone (
               {Intl.DateTimeFormat().resolvedOptions().timeZone}).
             </p>
             <div className='grid gap-3 sm:grid-cols-2'>
-              <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-                Starts at
-                <Input
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='schedule-start'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Starts at
+                </label>
+                <DateTimePicker
+                  id='schedule-start'
                   name='start'
-                  type='datetime-local'
-                  required
-                  className='h-10 rounded-xl'
+                  value={start}
+                  onChange={(next) => {
+                    setStart(next);
+                    clearFieldError('start', 'end');
+                  }}
+                  invalid={Boolean(fieldErrors.start)}
+                  aria-describedby={
+                    fieldErrors.start ? 'schedule-start-error' : undefined
+                  }
+                  disabled={create.isPending}
                 />
-              </label>
-              <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-                Ends at
-                <Input
+                <FieldError
+                  id='schedule-start-error'
+                  message={fieldErrors.start}
+                />
+              </div>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='schedule-end'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Ends at
+                </label>
+                <DateTimePicker
+                  id='schedule-end'
                   name='end'
-                  type='datetime-local'
-                  required
-                  className='h-10 rounded-xl'
+                  value={end}
+                  onChange={(next) => {
+                    setEnd(next);
+                    clearFieldError('end');
+                  }}
+                  invalid={Boolean(fieldErrors.end)}
+                  aria-describedby={
+                    fieldErrors.end ? 'schedule-end-error' : undefined
+                  }
+                  disabled={create.isPending}
                 />
-              </label>
+                <FieldError id='schedule-end-error' message={fieldErrors.end} />
+              </div>
             </div>
             <div className='grid grid-cols-2 gap-3'>
-              <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-                Attendance threshold (%)
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='schedule-threshold'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Attendance threshold (%)
+                </label>
                 <Input
+                  id='schedule-threshold'
                   name='threshold'
                   type='number'
                   min={0}
                   max={100}
                   step='0.01'
-                  defaultValue={70}
-                  required
-                  className='h-10 rounded-xl'
+                  value={threshold}
+                  aria-invalid={Boolean(fieldErrors.threshold) || undefined}
+                  aria-describedby={
+                    fieldErrors.threshold
+                      ? 'schedule-threshold-error'
+                      : undefined
+                  }
+                  onChange={(event) => {
+                    setThreshold(event.target.value);
+                    clearFieldError('threshold');
+                  }}
+                  className={cn(
+                    'h-10 rounded-xl',
+                    fieldErrors.threshold && invalidInputClass,
+                  )}
                 />
-              </label>
-              <label className='grid gap-1.5 text-sm font-medium text-slate-700'>
-                Grace period (minutes)
+                <FieldError
+                  id='schedule-threshold-error'
+                  message={fieldErrors.threshold}
+                />
+              </div>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='schedule-grace'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Grace period (minutes)
+                </label>
                 <Input
+                  id='schedule-grace'
                   name='grace'
                   type='number'
                   min={1}
                   max={1440}
-                  defaultValue={30}
-                  required
-                  className='h-10 rounded-xl'
+                  value={grace}
+                  aria-invalid={Boolean(fieldErrors.grace) || undefined}
+                  aria-describedby={
+                    fieldErrors.grace ? 'schedule-grace-error' : undefined
+                  }
+                  onChange={(event) => {
+                    setGrace(event.target.value);
+                    clearFieldError('grace');
+                  }}
+                  className={cn(
+                    'h-10 rounded-xl',
+                    fieldErrors.grace && invalidInputClass,
+                  )}
                 />
-              </label>
+                <FieldError
+                  id='schedule-grace-error'
+                  message={fieldErrors.grace}
+                />
+              </div>
             </div>
           </fieldset>
-          {(validation || create.isError) && (
+          {formError && (
             <div
               role='alert'
               className='flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700'
             >
               <AlertCircle className='w-4 h-4 shrink-0' />
-              <span>{validation || classError(create.error)}</span>
+              <span>{formError}</span>
             </div>
           )}
           <div className='flex justify-end gap-2 pt-2'>
@@ -409,12 +642,7 @@ function CreateClassDialog({
             </Button>
             <Button
               className={primaryButton}
-              disabled={
-                create.isPending ||
-                roster.isFetching ||
-                roster.isError ||
-                !roster.data?.length
-              }
+              disabled={create.isPending}
             >
               {create.isPending ? 'Scheduling…' : 'Schedule class'}
             </Button>
@@ -488,7 +716,7 @@ function StudentAttendanceDialog({
               items={[
                 {
                   label: 'Attended time',
-                  value: formatMetric(details.summary.attendedMinutes, ' min'),
+                  value: formatDurationMinutes(details.summary.attendedMinutes),
                 },
                 {
                   label: 'Attendance',
@@ -508,7 +736,7 @@ function StudentAttendanceDialog({
             <AttendanceSessionsTable
               sessions={details.sessions}
               emptyText='No Google Meet sessions were matched to this student.'
-              formatDuration={(minutes) => formatMetric(minutes, ' min')}
+              formatDuration={formatDurationMinutes}
             />
 
             <ClassPagination
@@ -571,21 +799,16 @@ function ClassAttendance({
 
   const rows = report.data?.ready ? report.data.data.attendance : undefined;
   const unmatched = anonymousPage === page ? report : anonymous;
-  const duration = (start: string, end: string) =>
-    formatMetric(
-      Math.max(0, (Date.parse(end) - Date.parse(start)) / 60_000),
-      ' min',
-    );
   const metrics = current
     ? [
         [
           'Scheduled duration',
-          duration(current.scheduledStartAt, current.plannedEndAt),
+          formatDurationBetween(current.scheduledStartAt, current.plannedEndAt),
         ],
         [
           'Class duration',
           current.actualEndAt
-            ? duration(current.scheduledStartAt, current.actualEndAt)
+            ? formatDurationBetween(current.scheduledStartAt, current.actualEndAt)
             : '—',
         ],
         ['Students on roster', current.rosterCount],
@@ -727,7 +950,7 @@ function ClassAttendance({
                 'Attendance threshold',
                 formatMetric(current.attendanceThresholdPercent, '%'),
               ],
-              ['Grace period', formatMetric(current.gracePeriodMinutes, ' min')],
+              ['Grace period', formatDurationMinutes(current.gracePeriodMinutes)],
               ['Created', formatClassDateTime(current.createdAt)],
               ['Last updated', formatClassDateTime(current.updatedAt)],
               ['Recording', <ClassRecordingStatus item={current} facilitator />],
@@ -829,6 +1052,18 @@ function ClassAttendance({
             </p>
           )}
 
+          {report.data?.ready &&
+            report.data.data.hasConferenceRecord === false &&
+            !!rows?.length && (
+              <p
+                role='status'
+                className='rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm text-slate-700'
+              >
+                No participants joined this Google Meet session. All enrolled
+                students have been marked absent.
+              </p>
+            )}
+
           {!!rows?.length && (
             <div className='overflow-hidden rounded-xl border border-slate-200'>
               <Table>
@@ -860,7 +1095,7 @@ function ClassAttendance({
                         {Number(row.attended_minutes) > 0 ? 'Yes' : 'No'}
                       </TableCell>
                       <TableCell>
-                        {formatMetric(row.attended_minutes, ' min')}
+                        {formatDurationMinutes(row.attended_minutes)}
                       </TableCell>
                       <TableCell>
                         {formatMetric(row.attendance_percentage, '%')}
@@ -924,10 +1159,10 @@ function ClassAttendance({
                           </TableCell>
                           <TableCell>{participant.participantType}</TableCell>
                           <TableCell>
-                            {formatClassDateTime(participant.joinedAt)}
+                            {formatClassDateTime(participant.joinedAt, { includeSeconds: true })}
                           </TableCell>
                           <TableCell>
-                            {formatClassDateTime(participant.leftAt)}
+                            {formatClassDateTime(participant.leftAt, { includeSeconds: true })}
                           </TableCell>
                         </TableRow>
                       ),

@@ -6,6 +6,16 @@ function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
   const windowEnd = Math.min(actualEnd, graceEnd);
   const durationMinutes = Math.max((windowEnd - windowStart) / 60000, 0);
   if (!durationMinutes) {
+    if (sessionRows.length === 0) {
+      return rosterRows.map((student) => ({
+        studentId: student.student_id,
+        attendedMinutes: 0,
+        attendancePercentage: 0,
+        attendanceStatus: 0 >= Number(classRow.attendance_threshold_percent)
+          ? 'present'
+          : 'absent',
+      }));
+    }
     throw new Error(`Class ${classRow.id || 'unknown'} has an invalid attendance window`);
   }
 
@@ -56,6 +66,7 @@ function createConferenceNotReadyError(classId) {
     `No conference record matched class ${classId}; Google Meet data may not be ready`,
   );
   error.retryable = true;
+  error.noConferenceRecord = true;
   return error;
 }
 
