@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, OrganizationLogoBadge } from '../ResumeCommon';
@@ -144,12 +144,12 @@ export function CompactSansTemplate({
         };
 
         const renderSkills = () => {
+          const toolSkills = getDisplayToolSkills(data.skills);
           if (
             !(
               data.skills?.languages?.length ||
               data.skills?.frameworks?.length ||
-              data.skills?.databases?.length ||
-              data.skills?.tools?.length
+              toolSkills.length
             )
           ) {
             return null;
@@ -160,27 +160,21 @@ export function CompactSansTemplate({
               ' />
               <div className='grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[11px]'>
                 {data.skills?.languages?.length > 0 && (
-                  <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-24 shrink-0'>Languages:</span>
-                    <span className='text-slate-700 truncate'>{data.skills.languages.join(', ')}</span>
+                  <div>
+                    <span className='font-bold text-slate-900'>Languages: </span>
+                    <span className='text-slate-700'>{data.skills.languages.join(', ')}</span>
                   </div>
                 )}
                 {data.skills?.frameworks?.length > 0 && (
-                  <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-24 shrink-0'>Frameworks:</span>
-                    <span className='text-slate-700 truncate'>{data.skills.frameworks.join(', ')}</span>
+                  <div>
+                    <span className='font-bold text-slate-900'>Communication & Collaboration: </span>
+                    <span className='text-slate-700'>{data.skills.frameworks.join(', ')}</span>
                   </div>
                 )}
-                {data.skills?.databases?.length > 0 && (
-                  <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-24 shrink-0'>Databases:</span>
-                    <span className='text-slate-700 truncate'>{data.skills.databases.join(', ')}</span>
-                  </div>
-                )}
-                {data.skills?.tools?.length > 0 && (
-                  <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-24 shrink-0'>Tools & Cloud:</span>
-                    <span className='text-slate-700 truncate'>{data.skills.tools.join(', ')}</span>
+                {toolSkills.length > 0 && (
+                  <div>
+                    <span className='font-bold text-slate-900'>Tools & Cloud: </span>
+                    <span className='text-slate-700'>{toolSkills.join(', ')}</span>
                   </div>
                 )}
               </div>

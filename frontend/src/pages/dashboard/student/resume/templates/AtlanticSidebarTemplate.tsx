@@ -11,7 +11,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import type { ResumeDocument, Section } from '../types';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 
@@ -267,10 +267,10 @@ export function AtlanticSidebarTemplate({
               .filter((k) => k === 'skills' || k === 'certifications')
               .map((sectionKey) => {
                 if (sectionKey === 'skills') {
+                  const toolSkills = getDisplayToolSkills(data.skills);
                   return (data.skills?.languages?.length ||
                     data.skills?.frameworks?.length ||
-                    data.skills?.databases?.length ||
-                    data.skills?.tools?.length) ? (
+                    toolSkills.length) ? (
                     <div key='skills' className='pt-3 border-t border-white/10 space-y-3'>
                       <h3 className='text-[10px] font-black tracking-widest text-sky-400 uppercase font-mono'>
                         SKILLS & EXPERTISE
@@ -295,7 +295,7 @@ export function AtlanticSidebarTemplate({
                       {data.skills?.frameworks?.length > 0 && (
                         <div>
                           <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>
-                            Libraries & Tools
+                            Communication & Collaboration
                           </span>
                           <div className='flex flex-wrap gap-1'>
                             {data.skills.frameworks.map((s, idx) => (
@@ -310,27 +310,11 @@ export function AtlanticSidebarTemplate({
                         </div>
                       )}
 
-                      {data.skills?.databases?.length > 0 && (
+                      {toolSkills.length > 0 && (
                         <div>
-                          <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>Databases</span>
+                          <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>Tools & Platforms</span>
                           <div className='flex flex-wrap gap-1'>
-                            {data.skills.databases.map((s, idx) => (
-                              <span
-                                key={idx}
-                                className='px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white font-medium'
-                              >
-                                {s}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {data.skills?.tools?.length > 0 && (
-                        <div>
-                          <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>Platforms</span>
-                          <div className='flex flex-wrap gap-1'>
-                            {data.skills.tools.map((s, idx) => (
+                            {toolSkills.map((s, idx) => (
                               <span
                                 key={idx}
                                 className='px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white font-medium'

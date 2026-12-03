@@ -2357,8 +2357,8 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                           ...resumeDoc,
                           skills: {
                             ...resumeDoc.skills,
-                            databases: arr.slice(0, 3),
-                            tools: arr.slice(3),
+                            databases: [],
+                            tools: arr,
                           },
                         });
                       }}
