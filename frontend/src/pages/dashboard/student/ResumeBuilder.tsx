@@ -589,12 +589,14 @@ export default function ResumeBuilder() {
         background-repeat: no-repeat !important;
       }
       /* Fix html2canvas SVG icon vertical misalignment in inline links/flex containers */
-      .exporting-pdf a svg,
-      .exporting-pdf .inline-flex > svg,
-      .exporting-pdf [data-contact-links] svg {
+      .html2pdf__container .exporting-pdf a svg,
+      .html2pdf__container .exporting-pdf .inline-flex > svg,
+      .html2pdf__container .exporting-pdf [data-contact-links] svg {
         display: inline-block !important;
         vertical-align: middle !important;
-        margin-top: 2px !important;
+        position: relative !important;
+        top: 4px !important;
+        margin-top: 0 !important;
       }
     `;
     document.head.appendChild(exportStyle);
@@ -857,7 +859,9 @@ export default function ResumeBuilder() {
                 ) {
                   svgEl.style.display = 'inline-block';
                   svgEl.style.verticalAlign = 'middle';
-                  svgEl.style.marginTop = '2px';
+                  svgEl.style.position = 'relative';
+                  svgEl.style.top = '4px';
+                  svgEl.style.marginTop = '0px';
                 }
               });
             }
