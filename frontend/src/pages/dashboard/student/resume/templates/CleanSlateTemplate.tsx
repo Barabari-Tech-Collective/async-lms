@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 import type { SectionKey } from '../types';
@@ -114,11 +114,11 @@ export function CleanSlateTemplate({
         </section>
       ) : null,
 
-    skills: () =>
-      data.skills?.languages?.length ||
-      data.skills?.frameworks?.length ||
-      data.skills?.databases?.length ||
-      data.skills?.tools?.length ? (
+    skills: () => {
+      const toolSkills = getDisplayToolSkills(data.skills);
+      return data.skills?.languages?.length ||
+        data.skills?.frameworks?.length ||
+        toolSkills.length ? (
         <section className='mb-3 page-break-inside-avoid'>
           <SectionHeading title='Skills
           ' />
@@ -131,25 +131,20 @@ export function CleanSlateTemplate({
             )}
             {data.skills?.frameworks?.length > 0 && (
               <div>
-                <span className='font-semibold text-slate-900'>Frameworks: </span>
+                <span className='font-semibold text-slate-900'>Communication & Collaboration: </span>
                 <span>{data.skills.frameworks.join(' · ')}</span>
               </div>
             )}
-            {data.skills?.databases?.length > 0 && (
-              <div>
-                <span className='font-semibold text-slate-900'>Databases: </span>
-                <span>{data.skills.databases.join(' · ')}</span>
-              </div>
-            )}
-            {data.skills?.tools?.length > 0 && (
+            {toolSkills.length > 0 && (
               <div>
                 <span className='font-semibold text-slate-900'>Tools: </span>
-                <span>{data.skills.tools.join(' · ')}</span>
+                <span>{toolSkills.join(' · ')}</span>
               </div>
             )}
           </div>
         </section>
-      ) : null,
+      ) : null;
+    },
 
     projects: () =>
       data.projects?.length > 0 ? (

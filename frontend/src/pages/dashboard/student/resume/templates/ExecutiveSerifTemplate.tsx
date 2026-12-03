@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { ContactLinksRow, OrganizationLogoBadge } from '../ResumeCommon';
@@ -283,12 +283,12 @@ export function ExecutiveSerifTemplate({
         };
 
         const renderSkills = () => {
+          const toolSkills = getDisplayToolSkills(data.skills);
           if (
             !(
               data.skills?.languages?.length ||
               data.skills?.frameworks?.length ||
-              data.skills?.databases?.length ||
-              data.skills?.tools?.length
+              toolSkills.length
             )
           ) {
             return null;
@@ -306,20 +306,14 @@ export function ExecutiveSerifTemplate({
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div>
-                    <span className='font-bold text-stone-950'>Frameworks & Libraries: </span>
+                    <span className='font-bold text-stone-950'>Communication & Collaboration: </span>
                     <span className='text-stone-800'>{data.skills.frameworks.join(', ')}</span>
                   </div>
                 )}
-                {data.skills?.databases?.length > 0 && (
-                  <div>
-                    <span className='font-bold text-stone-950'>Databases: </span>
-                    <span className='text-stone-800'>{data.skills.databases.join(', ')}</span>
-                  </div>
-                )}
-                {data.skills?.tools?.length > 0 && (
+                {toolSkills.length > 0 && (
                   <div>
                     <span className='font-bold text-stone-950'>Tools & Systems: </span>
-                    <span className='text-stone-800'>{data.skills.tools.join(', ')}</span>
+                    <span className='text-stone-800'>{toolSkills.join(', ')}</span>
                   </div>
                 )}
               </div>

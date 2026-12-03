@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
@@ -162,12 +162,12 @@ export function MercuryTemplate({
         };
 
         const renderSkills = () => {
+          const toolSkills = getDisplayToolSkills(data.skills);
           if (
             !(
               data.skills?.languages?.length ||
               data.skills?.frameworks?.length ||
-              data.skills?.databases?.length ||
-              data.skills?.tools?.length
+              toolSkills.length
             )
           ) {
             return null;
@@ -178,26 +178,20 @@ export function MercuryTemplate({
               <div className='space-y-1 text-[11.5px] text-slate-800'>
                 {data.skills?.languages?.length > 0 && (
                   <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-36 shrink-0'>Languages:</span>
+                    <span className='font-bold text-slate-900 w-48 shrink-0'>Languages:</span>
                     <span className='text-slate-700'>{data.skills.languages.join(', ')}</span>
                   </div>
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-36 shrink-0'>Frameworks & Libs:</span>
+                    <span className='font-bold text-slate-900 w-48 shrink-0'>Communication & Collaboration:</span>
                     <span className='text-slate-700'>{data.skills.frameworks.join(', ')}</span>
                   </div>
                 )}
-                {data.skills?.databases?.length > 0 && (
+                {toolSkills.length > 0 && (
                   <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-36 shrink-0'>Databases:</span>
-                    <span className='text-slate-700'>{data.skills.databases.join(', ')}</span>
-                  </div>
-                )}
-                {data.skills?.tools?.length > 0 && (
-                  <div className='flex items-baseline'>
-                    <span className='font-bold text-slate-900 w-36 shrink-0'>Tools & Platforms:</span>
-                    <span className='text-slate-700'>{data.skills.tools.join(', ')}</span>
+                    <span className='font-bold text-slate-900 w-48 shrink-0'>Tools & Platforms:</span>
+                    <span className='text-slate-700'>{toolSkills.join(', ')}</span>
                   </div>
                 )}
               </div>
