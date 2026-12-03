@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 import type { SectionKey } from '../types';
@@ -115,11 +115,11 @@ export function PhotoModernTemplate({
         </section>
       ) : null,
 
-    skills: () =>
-      data.skills?.languages?.length ||
-      data.skills?.frameworks?.length ||
-      data.skills?.databases?.length ||
-      data.skills?.tools?.length ? (
+    skills: () => {
+      const toolSkills = getDisplayToolSkills(data.skills);
+      return data.skills?.languages?.length ||
+        data.skills?.frameworks?.length ||
+        toolSkills.length ? (
         <section className='mb-3 page-break-inside-avoid'>
           <SectionHeading title='CORE EXPERTISE
           ' />
@@ -135,30 +135,23 @@ export function PhotoModernTemplate({
             {data.skills?.frameworks?.length > 0 && (
               <div>
                 <span className='font-bold block text-[11px] text-teal-900'>
-                  Frameworks:
+                  Communication & Collaboration:
                 </span>
                 <span className='text-slate-700'>{data.skills.frameworks.join(', ')}</span>
               </div>
             )}
-            {data.skills?.databases?.length > 0 && (
-              <div>
-                <span className='font-bold block text-[11px] text-teal-900'>
-                  Databases:
-                </span>
-                <span className='text-slate-700'>{data.skills.databases.join(', ')}</span>
-              </div>
-            )}
-            {data.skills?.tools?.length > 0 && (
+            {toolSkills.length > 0 && (
               <div>
                 <span className='font-bold block text-[11px] text-teal-900'>
                   Cloud & Tools:
                 </span>
-                <span className='text-slate-700'>{data.skills.tools.join(', ')}</span>
+                <span className='text-slate-700'>{toolSkills.join(', ')}</span>
               </div>
             )}
           </div>
         </section>
-      ) : null,
+      ) : null;
+    },
 
     projects: () =>
       data.projects?.length > 0 ? (

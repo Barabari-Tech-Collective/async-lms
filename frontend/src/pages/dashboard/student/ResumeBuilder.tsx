@@ -557,6 +557,17 @@ export default function ResumeBuilder() {
     const exportStyle = document.createElement('style');
     exportStyle.id = 'resume-export-style';
     exportStyle.textContent = `
+      .html2pdf__container [data-resume-print-root] {
+        transform: none !important;
+        transform-origin: initial !important;
+        margin: 0 auto !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        box-shadow: none !important;
+        border: none !important;
+        border-radius: 0 !important;
+        overflow: visible !important;
+      }
       .exporting-pdf .print\\:hidden,
       .exporting-pdf button,
       .exporting-pdf [title="Change profile photo"],
@@ -752,15 +763,18 @@ export default function ResumeBuilder() {
             });
 
             // ── LAYER 5: Configure printRoot A4 dimensions & clean layout ──
-            const printRoot = clonedDoc.querySelector('[data-resume-print-root]') as HTMLElement;
+            const printRoot = (
+              clonedDoc.querySelector('.html2pdf__container [data-resume-print-root]') ||
+              clonedDoc.querySelector('[data-resume-print-root]')
+            ) as HTMLElement;
             if (printRoot) {
               printRoot.style.transform = 'none';
               printRoot.style.transformOrigin = 'initial';
               printRoot.style.margin = '0 auto';
               printRoot.style.marginBottom = '0px';
               printRoot.style.marginTop = '0px';
-              printRoot.style.width = '800px';
-              printRoot.style.maxWidth = '800px';
+              printRoot.style.width = '100%';
+              printRoot.style.maxWidth = '100%';
               printRoot.style.boxShadow = 'none';
               printRoot.style.border = 'none';
               printRoot.style.borderRadius = '0';

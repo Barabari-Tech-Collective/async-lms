@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import type { TemplateProps } from './AtlanticSidebarTemplate';
@@ -384,12 +384,12 @@ export function IvyStandardTemplate({
 
         // 5. TECHNICAL SKILLS
         const renderSkills = () => {
+          const toolSkills = getDisplayToolSkills(data.skills);
           if (
             !(
               data.skills?.languages?.length ||
               data.skills?.frameworks?.length ||
-              data.skills?.databases?.length ||
-              data.skills?.tools?.length
+              toolSkills.length
             )
           ) {
             return null;
@@ -406,20 +406,14 @@ export function IvyStandardTemplate({
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div>
-                    <span className='font-bold text-black'>Frameworks & Libraries: </span>
+                    <span className='font-bold text-black'>Communication & Collaboration: </span>
                     <span className='text-black'>{data.skills.frameworks.join(', ')}</span>
                   </div>
                 )}
-                {data.skills?.databases?.length > 0 && (
-                  <div>
-                    <span className='font-bold text-black'>Databases: </span>
-                    <span className='text-black'>{data.skills.databases.join(', ')}</span>
-                  </div>
-                )}
-                {data.skills?.tools?.length > 0 && (
+                {toolSkills.length > 0 && (
                   <div>
                     <span className='font-bold text-black'>Tools & Platforms: </span>
-                    <span className='text-black'>{data.skills.tools.join(', ')}</span>
+                    <span className='text-black'>{toolSkills.join(', ')}</span>
                   </div>
                 )}
               </div>

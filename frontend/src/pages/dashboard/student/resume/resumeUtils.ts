@@ -1,5 +1,5 @@
 import { Briefcase, GraduationCap, Code2, Award, User, Lightbulb, Calendar } from 'lucide-react';
-import type { ResumeMatchResult, ResumeDocument, Section, SectionKey, ResumeCategory } from './types';
+import type { ResumeMatchResult, ResumeDocument, ResumeSkills, Section, SectionKey, ResumeCategory } from './types';
 import { getCategoryConfig } from './types';
 
 export const DEFAULT_SECTIONS: Section[] = [
@@ -376,4 +376,11 @@ export function calculateExperienceDuration(
 
   return parts.join(' ');
 }
+
+/** Merge legacy `databases` into `tools` without creating a separate Databases row in templates. */
+export function getDisplayToolSkills(skills?: Partial<ResumeSkills>): string[] {
+  const combined = [...(skills?.databases || []), ...(skills?.tools || [])];
+  return Array.from(new Set(combined.map((s) => s.trim()).filter(Boolean)));
+}
+
 
