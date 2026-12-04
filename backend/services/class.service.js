@@ -2,6 +2,13 @@ const crypto = require('crypto');
 const pool = require('../config/pg');
 const { createMeetJob } = require('./meetJob.service');
 const { enqueueMeetJob } = require('./meetQueue.service');
+const { GoogleMeetService } = require('./googleMeet.service');
+
+let googleMeetService;
+function getMeetService() {
+  if (!googleMeetService) googleMeetService = new GoogleMeetService();
+  return googleMeetService;
+}
 
 const ONE_MINUTE_MS = 60 * 1000;
 const MAX_CLASS_DURATION_MS = 24 * 60 * ONE_MINUTE_MS;
@@ -180,6 +187,7 @@ async function createClass({ facilitatorId, isAdmin, input }) {
   });
   const threshold = validateThreshold(input.attendanceThresholdPercent);
   const gracePeriodMinutes = validateGracePeriod(input.gracePeriodMinutes);
+  const autoRecordingEnabled = validateAutoRecording(input.autoRecordingEnabled, true);
   const idempotencyKey = String(input.idempotencyKey || crypto.randomUUID()).trim();
   if (!idempotencyKey || idempotencyKey.length > 200) {
     const error = new Error('idempotencyKey must be a non-empty value of at most 200 characters');
@@ -192,7 +200,7 @@ async function createClass({ facilitatorId, isAdmin, input }) {
   try {
     await client.query('BEGIN');
     const existing = await client.query(
-      `SELECT id, status, title, grace_period_minutes
+      `SELECT id, status, title, grace_period_minutes, recording_auto_enabled, recording_status
          FROM classes
         WHERE idempotency_key = $1
         FOR UPDATE`,
@@ -224,8 +232,8 @@ async function createClass({ facilitatorId, isAdmin, input }) {
       `INSERT INTO classes
          (subject_id, facilitator_id, title, scheduled_start_at,
           planned_end_at, attendance_threshold_percent, grace_period_minutes,
-          idempotency_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          recording_auto_enabled, recording_status, idempotency_key)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING *`,
       [
         input.subjectId,
@@ -235,6 +243,8 @@ async function createClass({ facilitatorId, isAdmin, input }) {
         end,
         threshold,
         gracePeriodMinutes,
+        autoRecordingEnabled,
+        autoRecordingEnabled ? 'scheduled' : 'not_enabled',
         idempotencyKey,
       ],
     );
@@ -324,6 +334,10 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
     const gracePeriodMinutes = input.gracePeriodMinutes === undefined
       ? Number(row.grace_period_minutes)
       : validateGracePeriod(input.gracePeriodMinutes);
+    const autoRecordingEnabled = validateAutoRecording(
+      input.autoRecordingEnabled,
+      Boolean(row.recording_auto_enabled),
+    );
     const selectedIds = input.studentIds === undefined
       ? null
       : normalizeIds(input.studentIds);
@@ -373,6 +387,9 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
         [classId, studentIds],
       );
     }
+    if (autoRecordingEnabled !== Boolean(row.recording_auto_enabled) && row.meet_space_name) {
+      await getMeetService().setAutoRecording({ name: row.meet_space_name }, autoRecordingEnabled);
+    }
     const updated = await client.query(
       `UPDATE classes
           SET title = COALESCE($2, title),
@@ -380,10 +397,15 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
               planned_end_at = $4,
               attendance_threshold_percent = $5,
               grace_period_minutes = $6,
+              recording_auto_enabled = $7,
+              recording_status = CASE
+                WHEN $7 THEN CASE WHEN recording_status = 'not_enabled' THEN 'scheduled' ELSE recording_status END
+                ELSE 'not_enabled'
+              END,
               updated_at = NOW()
         WHERE id = $1
         RETURNING *`,
-      [classId, nextTitle, start, end, threshold, gracePeriodMinutes],
+      [classId, nextTitle, start, end, threshold, gracePeriodMinutes, autoRecordingEnabled],
     );
     await client.query('COMMIT');
     console.info(JSON.stringify({
@@ -437,6 +459,18 @@ function validateGracePeriod(value, fallback = 30) {
   return minutes;
 }
 
+function validateAutoRecording(value, fallback = true) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') {
+    throw createHttpError(
+      400,
+      'Auto-recording setting must be true or false.',
+      'autoRecordingEnabled',
+    );
+  }
+  return value;
+}
+
 module.exports = {
   ONE_MINUTE_MS,
   FACILITATOR_PRESTART_MINUTES,
@@ -446,6 +480,7 @@ module.exports = {
   validateSchedule,
   validateThreshold,
   validateGracePeriod,
+  validateAutoRecording,
   getJoinState,
   getFacilitatorJoinState,
   normalizeIds,

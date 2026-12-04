@@ -77,6 +77,12 @@ test('class validators reject empty title, invalid schedule, past start, and bla
       () => service.validateThreshold(101),
       (err) => err.status === 400 && err.field === 'attendanceThresholdPercent',
     );
+    assert.equal(service.validateAutoRecording(undefined, true), true);
+    assert.equal(service.validateAutoRecording(false, true), false);
+    assert.throws(
+      () => service.validateAutoRecording('yes'),
+      (err) => err.status === 400 && err.field === 'autoRecordingEnabled',
+    );
     assert.throws(
       () => service.validateGracePeriod(''),
       (err) => err.status === 400 && err.field === 'gracePeriodMinutes',

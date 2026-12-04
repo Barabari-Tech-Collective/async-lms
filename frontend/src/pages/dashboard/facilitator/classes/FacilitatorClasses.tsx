@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Pencil,
   Plus,
   Users,
   Video,
@@ -30,6 +31,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
   DialogContent,
@@ -60,6 +62,7 @@ import {
   listClasses,
   listClassCourses,
   loadClassRoster,
+  updateScheduledClass,
 } from '@/services/classes';
 import type { AttendanceRow, ClassFilter } from '@/services/classes';
 
@@ -85,6 +88,14 @@ const statusLabel = (status: string) =>
   statusLabels[status] ?? status.replaceAll('_', ' ');
 const canEnd = (status: string) =>
   ['scheduled', 'active', 'ending'].includes(status);
+const canEdit = (status: string) => ['creating', 'scheduled'].includes(status);
+
+function toLocalDateTimeInput(iso: string) {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
 
 function classStatus(item: UpcomingClass, refreshedAt: number) {
   if (
@@ -236,6 +247,107 @@ function FieldError({ id, message }: { id: string; message?: string }) {
   );
 }
 
+function validateClassFormFields({
+  title,
+  start,
+  end,
+  threshold,
+  grace,
+  requireFutureStart,
+}: {
+  title: string;
+  start: string;
+  end: string;
+  threshold: string;
+  grace: string;
+  requireFutureStart: boolean;
+}) {
+  const errors: ClassFieldErrors = {};
+  const trimmedTitle = title.trim();
+  const startDate = start ? new Date(start) : null;
+  const endDate = end ? new Date(end) : null;
+  const startValid = Boolean(startDate && Number.isFinite(startDate.getTime()));
+  const endValid = Boolean(endDate && Number.isFinite(endDate.getTime()));
+
+  if (!trimmedTitle) {
+    errors.title = 'Class title is required.';
+  } else if (trimmedTitle.length > 200) {
+    errors.title = 'Class title must be 200 characters or fewer.';
+  }
+
+  if (!start) {
+    errors.start = 'Start date and time is required.';
+  } else if (!startValid) {
+    errors.start = 'Enter a valid start date and time.';
+  } else if (requireFutureStart && startDate!.getTime() < Date.now() - 2 * 60_000) {
+    errors.start = 'Start time cannot be in the past.';
+  }
+
+  if (!end) {
+    errors.end = 'End date and time is required.';
+  } else if (!endValid) {
+    errors.end = 'Enter a valid end date and time.';
+  } else if (startValid && endDate! <= startDate!) {
+    errors.end = 'End time must be after the start time.';
+  } else if (startValid && endDate!.getTime() - startDate!.getTime() > 24 * 60 * 60_000) {
+    errors.end = 'Class duration cannot exceed 24 hours.';
+  }
+
+  const thresholdNum = threshold.trim() ? Number(threshold) : Number.NaN;
+  if (!threshold.trim()) {
+    errors.threshold = 'Attendance threshold is required.';
+  } else if (!Number.isFinite(thresholdNum) || thresholdNum < 0 || thresholdNum > 100) {
+    errors.threshold = 'Enter a percentage between 0 and 100.';
+  }
+
+  const graceNum = grace.trim() ? Number(grace) : Number.NaN;
+  if (!grace.trim()) {
+    errors.grace = 'Grace period is required.';
+  } else if (!Number.isInteger(graceNum) || graceNum < 1 || graceNum > 1440) {
+    errors.grace = 'Enter a whole number between 1 and 1440 minutes.';
+  }
+
+  return {
+    errors,
+    trimmedTitle,
+    startDate,
+    endDate,
+    thresholdNum,
+    graceNum,
+  };
+}
+
+function AutoRecordingToggle({
+  id,
+  checked,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className='flex items-center justify-between gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-3'>
+      <div className='space-y-0.5'>
+        <label htmlFor={id} className='text-sm font-medium text-slate-800 cursor-pointer'>
+          Record class automatically
+        </label>
+        <p className='text-xs text-slate-500'>
+          Automatically record the Google Meet session when the facilitator joins.
+        </p>
+      </div>
+      <Switch
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onChange}
+      />
+    </div>
+  );
+}
+
 function CreateClassDialog({
   close,
   created,
@@ -249,6 +361,7 @@ function CreateClassDialog({
   const [end, setEnd] = useState('');
   const [threshold, setThreshold] = useState('70');
   const [grace, setGrace] = useState('30');
+  const [autoRecordingEnabled, setAutoRecordingEnabled] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<ClassFieldErrors>({});
   const [formError, setFormError] = useState('');
   const submission = useRef<{ fingerprint: string; key: string } | null>(null);
@@ -297,12 +410,21 @@ function CreateClassDialog({
     event.preventDefault();
     if (create.isPending) return;
 
-    const errors: ClassFieldErrors = {};
-    const trimmedTitle = title.trim();
-    const startDate = start ? new Date(start) : null;
-    const endDate = end ? new Date(end) : null;
-    const startValid = Boolean(startDate && Number.isFinite(startDate.getTime()));
-    const endValid = Boolean(endDate && Number.isFinite(endDate.getTime()));
+    const {
+      errors,
+      trimmedTitle,
+      startDate,
+      endDate,
+      thresholdNum,
+      graceNum,
+    } = validateClassFormFields({
+      title,
+      start,
+      end,
+      threshold,
+      grace,
+      requireFutureStart: true,
+    });
 
     if (!course) {
       errors.course = 'Please select a course.';
@@ -312,44 +434,6 @@ function CreateClassDialog({
       errors.course = 'Unable to load enrolled students. Please retry.';
     } else if (!roster.data?.length) {
       errors.course = 'No eligible students are enrolled in this course.';
-    }
-
-    if (!trimmedTitle) {
-      errors.title = 'Class title is required.';
-    } else if (trimmedTitle.length > 200) {
-      errors.title = 'Class title must be 200 characters or fewer.';
-    }
-
-    if (!start) {
-      errors.start = 'Start date and time is required.';
-    } else if (!startValid) {
-      errors.start = 'Enter a valid start date and time.';
-    } else if (startDate!.getTime() < Date.now() - 2 * 60_000) {
-      errors.start = 'Start time cannot be in the past.';
-    }
-
-    if (!end) {
-      errors.end = 'End date and time is required.';
-    } else if (!endValid) {
-      errors.end = 'Enter a valid end date and time.';
-    } else if (startValid && endDate! <= startDate!) {
-      errors.end = 'End time must be after the start time.';
-    } else if (startValid && endDate!.getTime() - startDate!.getTime() > 24 * 60 * 60_000) {
-      errors.end = 'Class duration cannot exceed 24 hours.';
-    }
-
-    const thresholdNum = threshold.trim() ? Number(threshold) : Number.NaN;
-    if (!threshold.trim()) {
-      errors.threshold = 'Attendance threshold is required.';
-    } else if (!Number.isFinite(thresholdNum) || thresholdNum < 0 || thresholdNum > 100) {
-      errors.threshold = 'Enter a percentage between 0 and 100.';
-    }
-
-    const graceNum = grace.trim() ? Number(grace) : Number.NaN;
-    if (!grace.trim()) {
-      errors.grace = 'Grace period is required.';
-    } else if (!Number.isInteger(graceNum) || graceNum < 1 || graceNum > 1440) {
-      errors.grace = 'Enter a whole number between 1 and 1440 minutes.';
     }
 
     if (Object.keys(errors).length > 0) {
@@ -366,6 +450,7 @@ function CreateClassDialog({
       plannedEndAt: endDate!.toISOString(),
       attendanceThresholdPercent: thresholdNum,
       gracePeriodMinutes: graceNum,
+      autoRecordingEnabled,
     };
     const fingerprint = JSON.stringify(payload);
     if (submission.current?.fingerprint !== fingerprint) {
@@ -620,6 +705,15 @@ function CreateClassDialog({
                 />
               </div>
             </div>
+            <AutoRecordingToggle
+              id='schedule-recording'
+              checked={autoRecordingEnabled}
+              disabled={create.isPending}
+              onChange={(checked) => {
+                setAutoRecordingEnabled(checked);
+                setFormError('');
+              }}
+            />
           </fieldset>
           {formError && (
             <div
@@ -645,6 +739,306 @@ function CreateClassDialog({
               disabled={create.isPending}
             >
               {create.isPending ? 'Scheduling…' : 'Schedule class'}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditClassDialog({
+  item,
+  close,
+  updated,
+}: {
+  item: UpcomingClass;
+  close: () => void;
+  updated: () => void;
+}) {
+  const initialStart = toLocalDateTimeInput(item.scheduledStartAt);
+  const [title, setTitle] = useState(item.title);
+  const [start, setStart] = useState(initialStart);
+  const [end, setEnd] = useState(() => toLocalDateTimeInput(item.plannedEndAt));
+  const [threshold, setThreshold] = useState(
+    String(item.attendanceThresholdPercent ?? 70),
+  );
+  const [grace, setGrace] = useState(String(item.gracePeriodMinutes ?? 30));
+  const [autoRecordingEnabled, setAutoRecordingEnabled] = useState(
+    item.autoRecordingEnabled ?? true,
+  );
+  const [fieldErrors, setFieldErrors] = useState<ClassFieldErrors>({});
+  const [formError, setFormError] = useState('');
+
+  const save = useMutation({
+    mutationFn: (payload: Parameters<typeof updateScheduledClass>[1]) =>
+      updateScheduledClass(item.id, payload),
+    onSuccess: updated,
+    onError: (error) => {
+      const { message, field } = classErrorDetails(error);
+      const mappedField = field ? backendFieldMap[field] : undefined;
+      if (mappedField) {
+        setFieldErrors((prev) => ({ ...prev, [mappedField]: message }));
+        setFormError('');
+      } else {
+        setFormError(message);
+      }
+    },
+  });
+
+  function clearFieldError(...fields: ClassFormField[]) {
+    setFormError('');
+    if (save.isError) save.reset();
+    setFieldErrors((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const field of fields) {
+        if (next[field]) {
+          delete next[field];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (save.isPending) return;
+
+    const startChanged = start !== initialStart;
+    const {
+      errors,
+      trimmedTitle,
+      startDate,
+      endDate,
+      thresholdNum,
+      graceNum,
+    } = validateClassFormFields({
+      title,
+      start,
+      end,
+      threshold,
+      grace,
+      requireFutureStart: startChanged,
+    });
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setFormError('');
+      return;
+    }
+
+    setFieldErrors({});
+    setFormError('');
+    save.mutate({
+      title: trimmedTitle,
+      ...(startChanged ? { scheduledStartAt: startDate!.toISOString() } : {}),
+      plannedEndAt: endDate!.toISOString(),
+      attendanceThresholdPercent: thresholdNum,
+      gracePeriodMinutes: graceNum,
+      autoRecordingEnabled,
+    });
+  }
+
+  const invalidInputClass =
+    'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-200';
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !save.isPending) close();
+      }}
+    >
+      <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-lg'>
+        <DialogHeader>
+          <DialogTitle className='text-xl font-bold text-[#1e2653]'>
+            Edit class details
+          </DialogTitle>
+          <DialogDescription>
+            Update schedule, attendance rules, or automatic recording for{' '}
+            {item.subjectTitle || 'this class'}.
+          </DialogDescription>
+        </DialogHeader>
+        <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
+          <fieldset disabled={save.isPending} className='grid gap-4'>
+            <div className='grid gap-1.5'>
+              <label
+                htmlFor='edit-title'
+                className='text-sm font-medium text-slate-700'
+              >
+                Class title
+              </label>
+              <Input
+                id='edit-title'
+                name='title'
+                value={title}
+                aria-invalid={Boolean(fieldErrors.title) || undefined}
+                aria-describedby={
+                  fieldErrors.title ? 'edit-title-error' : undefined
+                }
+                onChange={(event) => {
+                  setTitle(event.target.value);
+                  clearFieldError('title');
+                }}
+                className={cn(
+                  'h-10 rounded-xl',
+                  fieldErrors.title && invalidInputClass,
+                )}
+              />
+              <FieldError id='edit-title-error' message={fieldErrors.title} />
+            </div>
+            <p className='text-xs text-slate-500'>
+              Times use your device time zone (
+              {Intl.DateTimeFormat().resolvedOptions().timeZone}).
+            </p>
+            <div className='grid gap-3 sm:grid-cols-2'>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='edit-start'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Starts at
+                </label>
+                <DateTimePicker
+                  id='edit-start'
+                  name='start'
+                  value={start}
+                  onChange={(next) => {
+                    setStart(next);
+                    clearFieldError('start', 'end');
+                  }}
+                  invalid={Boolean(fieldErrors.start)}
+                  aria-describedby={
+                    fieldErrors.start ? 'edit-start-error' : undefined
+                  }
+                  disabled={save.isPending}
+                />
+                <FieldError
+                  id='edit-start-error'
+                  message={fieldErrors.start}
+                />
+              </div>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='edit-end'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Ends at
+                </label>
+                <DateTimePicker
+                  id='edit-end'
+                  name='end'
+                  value={end}
+                  onChange={(next) => {
+                    setEnd(next);
+                    clearFieldError('end');
+                  }}
+                  invalid={Boolean(fieldErrors.end)}
+                  aria-describedby={
+                    fieldErrors.end ? 'edit-end-error' : undefined
+                  }
+                  disabled={save.isPending}
+                />
+                <FieldError id='edit-end-error' message={fieldErrors.end} />
+              </div>
+            </div>
+            <div className='grid grid-cols-2 gap-3'>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='edit-threshold'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Attendance threshold (%)
+                </label>
+                <Input
+                  id='edit-threshold'
+                  name='threshold'
+                  type='number'
+                  min={0}
+                  max={100}
+                  step='0.01'
+                  value={threshold}
+                  aria-invalid={Boolean(fieldErrors.threshold) || undefined}
+                  aria-describedby={
+                    fieldErrors.threshold ? 'edit-threshold-error' : undefined
+                  }
+                  onChange={(event) => {
+                    setThreshold(event.target.value);
+                    clearFieldError('threshold');
+                  }}
+                  className={cn(
+                    'h-10 rounded-xl',
+                    fieldErrors.threshold && invalidInputClass,
+                  )}
+                />
+                <FieldError
+                  id='edit-threshold-error'
+                  message={fieldErrors.threshold}
+                />
+              </div>
+              <div className='grid gap-1.5 content-start'>
+                <label
+                  htmlFor='edit-grace'
+                  className='text-sm font-medium text-slate-700'
+                >
+                  Grace period (minutes)
+                </label>
+                <Input
+                  id='edit-grace'
+                  name='grace'
+                  type='number'
+                  min={1}
+                  max={1440}
+                  value={grace}
+                  aria-invalid={Boolean(fieldErrors.grace) || undefined}
+                  aria-describedby={
+                    fieldErrors.grace ? 'edit-grace-error' : undefined
+                  }
+                  onChange={(event) => {
+                    setGrace(event.target.value);
+                    clearFieldError('grace');
+                  }}
+                  className={cn(
+                    'h-10 rounded-xl',
+                    fieldErrors.grace && invalidInputClass,
+                  )}
+                />
+                <FieldError id='edit-grace-error' message={fieldErrors.grace} />
+              </div>
+            </div>
+            <AutoRecordingToggle
+              id='edit-recording'
+              checked={autoRecordingEnabled}
+              disabled={save.isPending}
+              onChange={(checked) => {
+                setAutoRecordingEnabled(checked);
+                setFormError('');
+              }}
+            />
+          </fieldset>
+          {formError && (
+            <div
+              role='alert'
+              className='flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700'
+            >
+              <AlertCircle className='w-4 h-4 shrink-0' />
+              <span>{formError}</span>
+            </div>
+          )}
+          <div className='flex justify-end gap-2 pt-2'>
+            <Button
+              type='button'
+              variant='outline'
+              className='rounded-xl'
+              disabled={save.isPending}
+              onClick={close}
+            >
+              Cancel
+            </Button>
+            <Button className={primaryButton} disabled={save.isPending}>
+              {save.isPending ? 'Saving…' : 'Save changes'}
             </Button>
           </div>
         </form>
@@ -754,12 +1148,14 @@ function StudentAttendanceDialog({
 function ClassAttendance({
   item,
   back,
+  onEdit,
   onEnd,
   onJoin,
   joinError,
 }: {
   item: UpcomingClass;
   back: () => void;
+  onEdit: (item: UpcomingClass) => void;
   onEnd: (item: UpcomingClass) => void;
   onJoin: (id: string) => void;
   joinError: string;
@@ -872,6 +1268,16 @@ function ClassAttendance({
               >
                 <span>Join Meet</span>
                 <ExternalLink className='w-3.5 h-3.5' />
+              </Button>
+            )}
+            {canEdit(status) && (
+              <Button
+                variant='secondary'
+                className='rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 h-10 px-4 font-semibold'
+                onClick={() => onEdit(current ?? item)}
+              >
+                <Pencil className='w-3.5 h-3.5' />
+                <span>Edit details</span>
               </Button>
             )}
             {canEnd(status) && (
@@ -1203,9 +1609,10 @@ function ClassAttendance({
 }
 
 export default function FacilitatorClasses() {
-  const [filter, setFilter] = useState<ClassFilter>('upcoming');
+  const [filter, setFilter] = useState<ClassFilter>('all');
   const [page, setPage] = useState(1);
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<UpcomingClass | null>(null);
   const [ending, setEnding] = useState<UpcomingClass | null>(null);
   const [report, setReport] = useState<UpcomingClass | null>(null);
   const [notice, setNotice] = useState('');
@@ -1264,6 +1671,10 @@ export default function FacilitatorClasses() {
           back={() => {
             setReport(null);
             setJoinError('');
+          }}
+          onEdit={(target) => {
+            setNotice('');
+            setEditing(target);
           }}
           onEnd={openEnd}
           onJoin={(id) => void joinClass(id)}
@@ -1503,6 +1914,20 @@ export default function FacilitatorClasses() {
                               <ExternalLink className='w-3.5 h-3.5' />
                             </Button>
                           )}
+                          {canEdit(item.status) && (
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              className='rounded-xl h-9 px-3.5 font-semibold border-slate-200 hover:bg-slate-50'
+                              onClick={() => {
+                                setNotice('');
+                                setEditing(item);
+                              }}
+                            >
+                              <Pencil className='w-3.5 h-3.5' />
+                              <span>Edit</span>
+                            </Button>
+                          )}
                           {canEnd(item.status) && (
                             <Button
                               size='sm'
@@ -1560,6 +1985,24 @@ export default function FacilitatorClasses() {
             />
           )}
         </section>
+      )}
+
+      {editing && (
+        <EditClassDialog
+          key={editing.id}
+          item={editing}
+          close={() => setEditing(null)}
+          updated={() => {
+            const editedId = editing.id;
+            setEditing(null);
+            setNotice('Class details updated.');
+            void client.invalidateQueries({ queryKey: ['facilitator-classes'] });
+            void client.invalidateQueries({ queryKey: ['class-details', editedId] });
+            void client.invalidateQueries({
+              queryKey: ['class-recording-status', editedId],
+            });
+          }}
+        />
       )}
 
       {ending && (

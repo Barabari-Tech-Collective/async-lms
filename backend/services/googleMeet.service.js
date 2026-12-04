@@ -4,10 +4,16 @@ const { OAuth2Client } = require('google-auth-library');
 const { getGoogleMeetConfig } = require('../config/googleMeet');
 
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
-const AUTO_RECORDING_CONFIG = { recordingConfig: { autoRecordingGeneration: 'ON' } };
+const AUTO_RECORDING_ON = { recordingConfig: { autoRecordingGeneration: 'ON' } };
+const AUTO_RECORDING_OFF = { recordingConfig: { autoRecordingGeneration: 'OFF' } };
 
-function isAutoRecordingEnabled(space) {
-  return space?.config?.artifactConfig?.recordingConfig?.autoRecordingGeneration === 'ON';
+function autoRecordingConfig(enabled = true) {
+  return enabled ? AUTO_RECORDING_ON : AUTO_RECORDING_OFF;
+}
+
+function hasAutoRecordingSetting(space, enabled = true) {
+  const desired = enabled ? 'ON' : 'OFF';
+  return space?.config?.artifactConfig?.recordingConfig?.autoRecordingGeneration === desired;
 }
 
 class GoogleMeetError extends Error {
@@ -163,27 +169,32 @@ class GoogleMeetService {
     return (await this.request('GET', `/${encodePath(spaceName)}`)).data;
   }
 
-  async createRecordingSpace() {
-    return this.createSpace({ config: { artifactConfig: AUTO_RECORDING_CONFIG } });
+  async createRecordingSpace(autoRecordingEnabled = true) {
+    return this.createSpace({ config: { artifactConfig: autoRecordingConfig(autoRecordingEnabled) } });
   }
 
-  async ensureAutoRecording(space) {
-    if (isAutoRecordingEnabled(space)) return;
+  async setAutoRecording(space, enabled = true) {
+    if (hasAutoRecordingSetting(space, enabled)) return;
     const current = await this.getSpace(space.name);
-    if (isAutoRecordingEnabled(current)) return;
+    if (hasAutoRecordingSetting(current, enabled)) return;
 
     const updated = await this.updateSpace(
       space.name,
-      { name: space.name, config: { artifactConfig: AUTO_RECORDING_CONFIG } },
+      { name: space.name, config: { artifactConfig: autoRecordingConfig(enabled) } },
       'config.artifactConfig.recordingConfig.autoRecordingGeneration',
     );
-    if (isAutoRecordingEnabled(updated)) return;
+    if (hasAutoRecordingSetting(updated, enabled)) return;
     const confirmed = await this.getSpace(space.name);
-    if (!isAutoRecordingEnabled(confirmed)) {
-      throw new GoogleMeetError('Google Meet did not confirm automatic recording is enabled', {
-        retryable: true,
-      });
+    if (!hasAutoRecordingSetting(confirmed, enabled)) {
+      throw new GoogleMeetError(
+        `Google Meet did not confirm automatic recording is ${enabled ? 'enabled' : 'disabled'}`,
+        { retryable: true },
+      );
     }
+  }
+
+  async ensureAutoRecording(space) {
+    return this.setAutoRecording(space, true);
   }
 
   async updateSpace(spaceName, space, updateMask) {

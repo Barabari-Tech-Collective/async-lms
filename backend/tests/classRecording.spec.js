@@ -278,3 +278,28 @@ test('Meet rejects recording setup when Google still does not confirm ON', async
     name: 'GoogleMeetError', retryable: true,
   });
 });
+
+test('Meet supports creating and updating spaces with automatic recording disabled', async () => {
+  const service = new GoogleMeetService({});
+  const name = 'spaces/example';
+  const offConfig = { artifactConfig: { recordingConfig: { autoRecordingGeneration: 'OFF' } } };
+  const onConfig = { artifactConfig: { recordingConfig: { autoRecordingGeneration: 'ON' } } };
+
+  service.request = async (_method, _path, { data }) => ({ data });
+  const created = await service.createRecordingSpace(false);
+  assert.deepEqual(created.config, { accessType: 'OPEN', moderation: 'ON', ...offConfig });
+
+  const calls = [];
+  service.request = async (method, path, options) => {
+    calls.push([method, path, options]);
+    return { data: { name, config: calls.length === 1 ? onConfig : offConfig } };
+  };
+  await service.setAutoRecording({ name, config: onConfig }, false);
+  assert.deepEqual(calls, [
+    ['GET', '/spaces/example', undefined],
+    ['PATCH', '/spaces/example', {
+      data: { name, config: offConfig },
+      params: { updateMask: 'config.artifactConfig.recordingConfig.autoRecordingGeneration' },
+    }],
+  ]);
+});

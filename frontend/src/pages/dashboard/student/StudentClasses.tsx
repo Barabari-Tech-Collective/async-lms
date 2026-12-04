@@ -236,7 +236,7 @@ function PersonalAttendance({
 export default function StudentClasses() {
   const userId = useAppSelector(selectUser)?.id;
   const [page, setPage] = useState(1);
-  const [filter, setFilter] = useState<'upcoming' | 'all'>('upcoming');
+  const [filter, setFilter] = useState<'upcoming' | 'all'>('all');
   const [selected, setSelected] = useState<StudentClass | null>(null);
 
   const classes = useQuery({

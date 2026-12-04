@@ -53,6 +53,8 @@ function safeClass(row) {
     attendanceThresholdPercent: Number(row.attendance_threshold_percent),
     gracePeriodMinutes: Number(row.grace_period_minutes || 0),
     status: row.status,
+    autoRecordingEnabled: Boolean(row.recording_auto_enabled),
+    recordingStatus: row.recording_status,
     hasMeetSpace: Boolean(row.meet_space_name && row.meet_uri),
     rosterCount: Number(row.roster_count || 0),
     createdAt: row.created_at,

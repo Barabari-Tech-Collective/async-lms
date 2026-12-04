@@ -56,6 +56,8 @@ export interface UpcomingClass {
   actualEndAt?: string;
   recordingStatus?: string;
   autoRecordingEnabled?: boolean;
+  attendanceThresholdPercent?: number;
+  gracePeriodMinutes?: number;
   status: string;
   hasMeetSpace: boolean;
   canJoin: boolean;

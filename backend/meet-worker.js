@@ -180,7 +180,8 @@ async function executeOperation(meetJob) {
 async function createMeetSpace(meetJob, service) {
   const startedAt = Date.now();
   const classResult = await pool.query(
-    `SELECT c.id, c.status, c.meet_space_name, c.meet_uri, c.facilitator_id, u.email AS facilitator_email
+    `SELECT c.id, c.status, c.meet_space_name, c.meet_uri, c.facilitator_id,
+            c.recording_auto_enabled, u.email AS facilitator_email
        FROM classes c
        JOIN users u ON u.id = c.facilitator_id
       WHERE c.id = $1`,
@@ -193,10 +194,11 @@ async function createMeetSpace(meetJob, service) {
     return existing;
   }
 
+  const autoRecordingEnabled = existing.recording_auto_enabled !== false;
   let space = existing;
   if (!space.meet_space_name || !space.meet_uri) {
     const createStartedAt = Date.now();
-    space = await service.createRecordingSpace();
+    space = await service.createRecordingSpace(autoRecordingEnabled);
     logTiming('create_meet_space', meetJob.class_id, 'google_meet_create', createStartedAt);
     if (!space.name || !space.meetingUri) {
       throw new Error('Google Meet returned an incomplete space response');
@@ -223,8 +225,10 @@ async function createMeetSpace(meetJob, service) {
   }
 
   const recordingStartedAt = Date.now();
-  await service.ensureAutoRecording(space);
-  logTiming('create_meet_space', meetJob.class_id, 'google_meet_recording_confirmed', recordingStartedAt);
+  await service.setAutoRecording(space, autoRecordingEnabled);
+  logTiming('create_meet_space', meetJob.class_id, 'google_meet_recording_confirmed', recordingStartedAt, {
+    autoRecordingEnabled,
+  });
 
   const cohostStartedAt = Date.now();
   try {
@@ -250,12 +254,12 @@ async function createMeetSpace(meetJob, service) {
   const updateResult = await pool.query(
     `UPDATE classes
         SET status = 'scheduled',
-            recording_status = 'scheduled',
-            recording_auto_enabled = TRUE,
+            recording_status = CASE WHEN $2 THEN 'scheduled' ELSE 'not_enabled' END,
+            recording_auto_enabled = $2,
             updated_at = NOW()
       WHERE id = $1
         AND status = 'creating'`,
-    [meetJob.class_id],
+    [meetJob.class_id, autoRecordingEnabled],
   );
   logTiming('create_meet_space', meetJob.class_id, 'class_persist', updateStartedAt);
   if (!updateResult.rowCount) {

@@ -109,9 +109,27 @@ export async function createScheduledClass(input: {
   plannedEndAt: string;
   attendanceThresholdPercent: number;
   gracePeriodMinutes: number;
+  autoRecordingEnabled: boolean;
   idempotencyKey: string;
 }) {
   await api.post('/classes', input, { timeout: 15000 });
+}
+
+export async function updateScheduledClass(
+  id: string,
+  input: {
+    title?: string;
+    scheduledStartAt?: string;
+    plannedEndAt?: string;
+    attendanceThresholdPercent?: number;
+    gracePeriodMinutes?: number;
+    autoRecordingEnabled?: boolean;
+  },
+) {
+  const { data } = await api.patch<{ data: ClassDetails }>(`/classes/${id}`, input, {
+    timeout: 15000,
+  });
+  return data.data;
 }
 
 export async function endScheduledClass(id: string) {
