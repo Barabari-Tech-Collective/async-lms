@@ -1871,10 +1871,9 @@ export default function FacilitatorClasses() {
     queryFn: () => listClasses(filter, page),
     refetchInterval: (query) => {
       const items = query.state.data?.data ?? [];
-      if (items.some((item) => pendingStatuses.includes(item.status))) {
-        return 4000;
-      }
-      return items.some((item) => item.status === 'scheduled') ? 30000 : false;
+      return items.some((item) => pendingStatuses.includes(item.status))
+        ? 4000
+        : false;
     },
   });
 
@@ -1940,16 +1939,31 @@ export default function FacilitatorClasses() {
                 review attendance
               </p>
             </div>
-            <Button
-              className={cn(primaryButton, 'self-start sm:self-auto shrink-0')}
-              onClick={() => {
-                setNotice('');
-                setCreating(true);
-              }}
-            >
-              <Plus aria-hidden='true' />
-              Create new class
-            </Button>
+            <div className='flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0'>
+              <Button
+                type='button'
+                variant='outline'
+                className='rounded-xl h-10 px-4 font-semibold border-slate-200 bg-white text-[#1e2653] hover:bg-slate-50 shadow-xs'
+                disabled={classes.isFetching}
+                onClick={() => void classes.refetch({ cancelRefetch: false })}
+              >
+                <RefreshCw
+                  className={cn('h-4 w-4', classes.isFetching && 'animate-spin')}
+                  aria-hidden='true'
+                />
+                {classes.isFetching ? 'Refreshing…' : 'Refresh classes'}
+              </Button>
+              <Button
+                className={primaryButton}
+                onClick={() => {
+                  setNotice('');
+                  setCreating(true);
+                }}
+              >
+                <Plus aria-hidden='true' />
+                Create new class
+              </Button>
+            </div>
           </header>
 
           {/* Filter Control */}

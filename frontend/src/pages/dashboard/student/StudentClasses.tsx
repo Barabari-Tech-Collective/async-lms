@@ -44,8 +44,8 @@ import {
 import type { StudentClass } from '@/services/classes';
 
 const pendingAttendance = ['ending', 'sync_pending', 'processing'];
-const primaryButton =
-  'bg-[#333d7c] text-white hover:bg-[#1e2653] rounded-xl h-10 px-4 font-semibold shadow-xs';
+const primaryActionButton =
+  'bg-[#333d7c] text-white hover:bg-[#1e2653] rounded-xl h-9 px-4 font-semibold shadow-xs';
 
 function getStatusMeta(item: StudentClass) {
   if (pendingAttendance.includes(item.status)) {
@@ -297,9 +297,9 @@ export default function StudentClasses() {
   );
 
   return (
-    <section className='p-4 sm:p-6 md:p-8 max-w-7xl mx-auto space-y-6 sm:space-y-8'>
+    <section className='p-4 sm:p-6 md:p-8 max-w-7xl mx-auto space-y-6'>
       {/* Page Header */}
-      <header className='flex flex-col sm:flex-row sm:items-end justify-between gap-3'>
+      <header className='flex flex-col sm:flex-row sm:items-end justify-between gap-4'>
         <div>
           <h1 className='text-2xl sm:text-3xl font-bold text-[#1e293b] tracking-tight'>
             Classes
@@ -308,36 +308,54 @@ export default function StudentClasses() {
             Join scheduled live sessions and view your attendance records
           </p>
         </div>
-        <div className='flex flex-wrap gap-2'>
-          <div className='flex gap-2' role='group' aria-label='Filter classes'>
-            {(['upcoming', 'all'] as const).map((value) => (
+        <Button
+          type='button'
+          variant='outline'
+          className='self-start sm:self-auto shrink-0 rounded-xl h-10 px-4 font-semibold border-slate-200 bg-white text-[#1e2653] hover:bg-slate-50 shadow-xs'
+          disabled={classes.isFetching}
+          onClick={() => void refreshClasses({ cancelRefetch: false })}
+        >
+          <RefreshCw
+            className={cn('h-4 w-4', classes.isFetching && 'animate-spin')}
+            aria-hidden='true'
+          />
+          {classes.isFetching ? 'Refreshing…' : 'Refresh classes'}
+        </Button>
+      </header>
+
+      {/* Filter Control */}
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div
+          role='group'
+          aria-label='Filter classes'
+          className='inline-flex items-center gap-1 rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs'
+        >
+          {(['all', 'upcoming'] as const).map((value) => {
+            const active = value === filter;
+            return (
               <Button
                 key={value}
                 type='button'
                 size='sm'
-                variant={filter === value ? 'default' : 'outline'}
-                aria-pressed={filter === value}
+                variant={active ? 'default' : 'ghost'}
+                aria-pressed={active}
+                className={cn(
+                  'capitalize rounded-lg px-3.5 font-semibold',
+                  active
+                    ? 'bg-[#333d7c] text-white hover:bg-[#1e2653]'
+                    : 'text-slate-600 hover:bg-slate-100 hover:text-[#1e2653]',
+                )}
                 onClick={() => {
                   setFilter(value);
                   setPage(1);
                 }}
               >
-                {value === 'upcoming' ? 'Upcoming' : 'All classes'}
+                {value}
               </Button>
-            ))}
-          </div>
-          <Button
-            type='button'
-            size='sm'
-            variant='outline'
-            disabled={classes.isFetching}
-            onClick={() => void refreshClasses({ cancelRefetch: false })}
-          >
-            <RefreshCw className={cn('h-4 w-4', classes.isFetching && 'animate-spin')} aria-hidden='true' />
-            {classes.isFetching ? 'Refreshing classes…' : 'Refresh classes'}
-          </Button>
+            );
+          })}
         </div>
-      </header>
+      </div>
 
       {/* Meet Verification Reminder */}
       {needsMeetVerification && (
@@ -385,7 +403,7 @@ export default function StudentClasses() {
           {[...Array(3)].map((_, idx) => (
             <div
               key={idx}
-              className='rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4'
+              className='rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4'
             >
               <div className='flex items-start gap-4 flex-1'>
                 <Skeleton className='w-12 h-12 rounded-2xl shrink-0' />
@@ -395,9 +413,8 @@ export default function StudentClasses() {
                   <Skeleton className='h-4 w-1/2 max-w-xs' />
                 </div>
               </div>
-              <div className='flex items-center gap-3'>
-                <Skeleton className='h-7 w-28 rounded-full' />
-                <Skeleton className='h-10 w-36 rounded-xl' />
+              <div className='flex items-center gap-2'>
+                <Skeleton className='h-9 w-36 rounded-xl' />
               </div>
             </div>
           ))}
@@ -460,7 +477,7 @@ export default function StudentClasses() {
                 key={item.id}
                 className='rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-xs hover:shadow-md hover:border-indigo-200/80 transition-all'
               >
-                <div className='flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6'>
+                <div className='flex flex-col lg:flex-row lg:items-center justify-between gap-4 lg:gap-6'>
                   {/* Left: Icon & Class Details */}
                   <div className='flex items-start gap-4 min-w-0 flex-1'>
                     <div
@@ -476,13 +493,36 @@ export default function StudentClasses() {
                       <div className='flex flex-wrap items-center gap-2'>
                         <span className='inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700'>
                           <BookOpen className='w-3 h-3 text-[#333d7c]' />
-                          {item.subjectTitle}
+                          {item.subjectTitle || 'Course'}
                         </span>
                       </div>
 
-                      <h2 className='text-base sm:text-lg font-bold text-[#1e2653] break-words leading-snug'>
-                        {item.title}
-                      </h2>
+                      <div className='flex flex-wrap items-center gap-2.5'>
+                        <h2 className='text-base sm:text-lg font-bold text-[#1e2653] break-words leading-snug'>
+                          {canReview ? (
+                            <button
+                              type='button'
+                              className='text-left hover:text-[#333d7c] hover:underline'
+                              onClick={() => setSelected(item)}
+                            >
+                              {item.title}
+                            </button>
+                          ) : (
+                            item.title
+                          )}
+                        </h2>
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap shrink-0',
+                            statusMeta.badge,
+                          )}
+                        >
+                          {statusMeta.isLive && (
+                            <span className='w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse' />
+                          )}
+                          {statusMeta.label}
+                        </span>
+                      </div>
 
                       <div className='flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-slate-500 pt-0.5'>
                         <span className='inline-flex items-center gap-1.5'>
@@ -513,30 +553,20 @@ export default function StudentClasses() {
                     </div>
                   </div>
 
-                  {/* Right: Status Badge & Primary Action */}
-                  <div className='flex flex-wrap sm:flex-nowrap items-center justify-between md:justify-end gap-3 pt-3 md:pt-0 border-t md:border-t-0 border-slate-100 shrink-0'>
-                    <span
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap',
-                        statusMeta.badge,
-                      )}
-                    >
-                      {statusMeta.isLive && (
-                        <span className='w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse' />
-                      )}
-                      {statusMeta.label}
-                    </span>
-
+                  {/* Right: Actions */}
+                  <div className='flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0'>
                     {canReview ? (
                       <Button
-                        className={cn(primaryButton, 'sm:w-[176px]')}
+                        size='sm'
+                        className={primaryActionButton}
                         onClick={() => setSelected(item)}
                       >
                         View my attendance
                       </Button>
                     ) : !['failed', 'cancelled'].includes(item.status) ? (
                       <Button
-                        className={cn(primaryButton, 'sm:w-[176px]')}
+                        size='sm'
+                        className={primaryActionButton}
                         disabled={
                           classes.isError || !item.canJoin || join.isPending
                         }
@@ -551,14 +581,7 @@ export default function StudentClasses() {
                           </>
                         )}
                       </Button>
-                    ) : (
-                      <span
-                        aria-hidden='true'
-                        className='hidden sm:inline-flex sm:w-[176px] justify-center text-xs font-medium text-slate-400'
-                      >
-                        —
-                      </span>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </article>
