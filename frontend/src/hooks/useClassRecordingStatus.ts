@@ -8,7 +8,7 @@ export function useClassRecordingStatus(id: string, facilitator: boolean, enable
     enabled,
     refetchInterval: (query) => {
       const data = query.state.data;
-      return data && (!data.classEnded || data.status === 'processing') ? 15000 : false;
+      return data && data.classEnded && data.status === 'processing' ? 15000 : false;
     },
   });
 }

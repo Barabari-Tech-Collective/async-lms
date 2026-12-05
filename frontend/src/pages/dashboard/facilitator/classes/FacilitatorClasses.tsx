@@ -11,8 +11,13 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  MoreVertical,
+  OctagonX,
   Pencil,
   Plus,
+  RefreshCw,
+  Timer,
+  UserCheck,
   Users,
   Video,
 } from 'lucide-react';
@@ -21,7 +26,11 @@ import {
   AttendanceSummaryCards,
   ClassPagination,
 } from '@/components/common/classes/ClassUi';
-import { ClassRecordingStatus } from '@/components/common/classes/ClassRecordingStatus';
+import {
+  ClassRecordingStatus,
+  RecordingStatusBadge,
+} from '@/components/common/classes/ClassRecordingStatus';
+import { StudentAttendanceTable } from '@/components/common/classes/StudentAttendanceTable';
 import {
   formatClassDateTime,
   formatDurationBetween,
@@ -29,9 +38,23 @@ import {
   formatScheduleRange,
 } from '@/utils/classSchedule';
 import { Button } from '@/components/ui/button';
-import { DateTimePicker } from '@/components/ui/date-time-picker';
+import { DatePicker } from '@/components/ui/date-picker';
+import { TimePicker } from '@/components/ui/time-picker';
+import {
+  getTodayLocalDate,
+  parse24HourTime,
+  parseLocalDate,
+  serialize24HourTime,
+  serializeLocalDate,
+} from '@/utils/dateTimeInputs';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Dialog,
   DialogContent,
@@ -88,13 +111,53 @@ const statusLabel = (status: string) =>
   statusLabels[status] ?? status.replaceAll('_', ' ');
 const canEnd = (status: string) =>
   ['scheduled', 'active', 'ending'].includes(status);
-const canEdit = (status: string) => ['creating', 'scheduled'].includes(status);
+const canEdit = (
+  item: Pick<UpcomingClass, 'status' | 'scheduledStartAt'>,
+  nowMs = Date.now(),
+) =>
+  ['creating', 'scheduled'].includes(item.status) &&
+  nowMs < Date.parse(item.scheduledStartAt);
 
-function toLocalDateTimeInput(iso: string) {
+function toLocalDateInput(iso: string) {
   const date = new Date(iso);
   if (!Number.isFinite(date.getTime())) return '';
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  return serializeLocalDate({
+    year: date.getFullYear(),
+    month: date.getMonth(),
+    day: date.getDate(),
+  });
+}
+
+function toLocalTimeInput(iso: string) {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  return serialize24HourTime({
+    hour24: date.getHours(),
+    minute: date.getMinutes(),
+  });
+}
+
+function suggestEndTime(startTime: string): string {
+  const parsed = parse24HourTime(startTime);
+  if (!parsed) return '';
+  const startMinutes = parsed.hour24 * 60 + parsed.minute;
+  if (startMinutes >= 23 * 60 + 59) return '';
+  const endMinutes = Math.min(startMinutes + 60, 23 * 60 + 59);
+  return serialize24HourTime({
+    hour24: Math.floor(endMinutes / 60),
+    minute: endMinutes % 60,
+  });
+}
+
+function getDurationMinutes(startTime: string, endTime: string): number | null {
+  const startParsed = parse24HourTime(startTime);
+  const endParsed = parse24HourTime(endTime);
+  if (!startParsed || !endParsed) return null;
+  const diff =
+    endParsed.hour24 * 60 +
+    endParsed.minute -
+    (startParsed.hour24 * 60 + startParsed.minute);
+  return diff > 0 ? diff : null;
 }
 
 function classStatus(item: UpcomingClass, refreshedAt: number) {
@@ -175,16 +238,6 @@ function getFacilitatorStatusMeta(item: UpcomingClass, refreshedAt: number) {
   };
 }
 
-function attendanceStatusPill(status: string) {
-  if (status === 'present') {
-    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
-  }
-  if (status === 'absent') {
-    return 'bg-rose-50 text-rose-700 border-rose-200';
-  }
-  return 'bg-amber-50 text-amber-700 border-amber-200';
-}
-
 function QueryError({
   error,
   retry,
@@ -222,6 +275,7 @@ function QueryError({
 type ClassFormField =
   | 'course'
   | 'title'
+  | 'date'
   | 'start'
   | 'end'
   | 'threshold'
@@ -249,6 +303,7 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 
 function validateClassFormFields({
   title,
+  date,
   start,
   end,
   threshold,
@@ -256,6 +311,7 @@ function validateClassFormFields({
   requireFutureStart,
 }: {
   title: string;
+  date: string;
   start: string;
   end: string;
   threshold: string;
@@ -264,10 +320,30 @@ function validateClassFormFields({
 }) {
   const errors: ClassFieldErrors = {};
   const trimmedTitle = title.trim();
-  const startDate = start ? new Date(start) : null;
-  const endDate = end ? new Date(end) : null;
-  const startValid = Boolean(startDate && Number.isFinite(startDate.getTime()));
-  const endValid = Boolean(endDate && Number.isFinite(endDate.getTime()));
+  const parsedDate = date ? parseLocalDate(date) : null;
+  const parsedStart = start ? parse24HourTime(start) : null;
+  const parsedEnd = end ? parse24HourTime(end) : null;
+
+  const startDate =
+    parsedDate && parsedStart
+      ? new Date(
+          parsedDate.year,
+          parsedDate.month,
+          parsedDate.day,
+          parsedStart.hour24,
+          parsedStart.minute,
+        )
+      : null;
+  const endDate =
+    parsedDate && parsedEnd
+      ? new Date(
+          parsedDate.year,
+          parsedDate.month,
+          parsedDate.day,
+          parsedEnd.hour24,
+          parsedEnd.minute,
+        )
+      : null;
 
   if (!trimmedTitle) {
     errors.title = 'Class title is required.';
@@ -275,22 +351,37 @@ function validateClassFormFields({
     errors.title = 'Class title must be 200 characters or fewer.';
   }
 
+  if (!date) {
+    errors.date = 'Class date is required.';
+  } else if (!parsedDate) {
+    errors.date = 'Enter a valid class date.';
+  } else if (requireFutureStart && date < getTodayLocalDate()) {
+    errors.date = 'Class date cannot be in the past.';
+  }
+
   if (!start) {
-    errors.start = 'Start date and time is required.';
-  } else if (!startValid) {
-    errors.start = 'Enter a valid start date and time.';
-  } else if (requireFutureStart && startDate!.getTime() < Date.now() - 2 * 60_000) {
+    errors.start = 'Start time is required.';
+  } else if (!parsedStart) {
+    errors.start = 'Enter a valid start time.';
+  } else if (
+    requireFutureStart &&
+    startDate &&
+    !errors.date &&
+    startDate.getTime() < Date.now() - 2 * 60_000
+  ) {
     errors.start = 'Start time cannot be in the past.';
   }
 
   if (!end) {
-    errors.end = 'End date and time is required.';
-  } else if (!endValid) {
-    errors.end = 'Enter a valid end date and time.';
-  } else if (startValid && endDate! <= startDate!) {
-    errors.end = 'End time must be after the start time.';
-  } else if (startValid && endDate!.getTime() - startDate!.getTime() > 24 * 60 * 60_000) {
-    errors.end = 'Class duration cannot exceed 24 hours.';
+    errors.end = 'End time is required.';
+  } else if (!parsedEnd) {
+    errors.end = 'Enter a valid end time.';
+  } else if (parsedStart) {
+    const startMinutes = parsedStart.hour24 * 60 + parsedStart.minute;
+    const endMinutes = parsedEnd.hour24 * 60 + parsedEnd.minute;
+    if (endMinutes <= startMinutes) {
+      errors.end = 'End time must be after the start time.';
+    }
   }
 
   const thresholdNum = threshold.trim() ? Number(threshold) : Number.NaN;
@@ -348,6 +439,125 @@ function AutoRecordingToggle({
   );
 }
 
+function ClassScheduleFields({
+  idPrefix,
+  date,
+  start,
+  end,
+  onDateChange,
+  onStartChange,
+  onEndChange,
+  fieldErrors,
+  disabled = false,
+  minDate,
+}: {
+  idPrefix: string;
+  date: string;
+  start: string;
+  end: string;
+  onDateChange: (next: string) => void;
+  onStartChange: (next: string) => void;
+  onEndChange: (next: string) => void;
+  fieldErrors: ClassFieldErrors;
+  disabled?: boolean;
+  minDate?: string;
+}) {
+  const durationMinutes = getDurationMinutes(start, end);
+
+  return (
+    <div className='grid gap-3'>
+      <p className='text-xs text-slate-500'>
+        Times use your device time zone (
+        {Intl.DateTimeFormat().resolvedOptions().timeZone}).
+      </p>
+
+      <div className='grid gap-1.5'>
+        <label
+          htmlFor={`${idPrefix}-date`}
+          className='text-sm font-medium text-slate-700'
+        >
+          Class date
+        </label>
+        <DatePicker
+          id={`${idPrefix}-date`}
+          name='date'
+          value={date}
+          onChange={onDateChange}
+          minDate={minDate}
+          invalid={Boolean(fieldErrors.date)}
+          aria-describedby={
+            fieldErrors.date ? `${idPrefix}-date-error` : undefined
+          }
+          disabled={disabled}
+        />
+        <FieldError id={`${idPrefix}-date-error`} message={fieldErrors.date} />
+      </div>
+
+      <div className='grid grid-cols-2 gap-3'>
+        <div className='grid gap-1.5 content-start'>
+          <label
+            htmlFor={`${idPrefix}-start`}
+            className='text-sm font-medium text-slate-700'
+          >
+            Start time
+          </label>
+          <TimePicker
+            id={`${idPrefix}-start`}
+            name='start'
+            value={start}
+            onChange={onStartChange}
+            invalid={Boolean(fieldErrors.start)}
+            aria-describedby={
+              fieldErrors.start ? `${idPrefix}-start-error` : undefined
+            }
+            disabled={disabled}
+          />
+          <FieldError
+            id={`${idPrefix}-start-error`}
+            message={fieldErrors.start}
+          />
+        </div>
+
+        <div className='grid gap-1.5 content-start'>
+          <label
+            htmlFor={`${idPrefix}-end`}
+            className='text-sm font-medium text-slate-700'
+          >
+            End time
+          </label>
+          <TimePicker
+            id={`${idPrefix}-end`}
+            name='end'
+            value={end}
+            onChange={onEndChange}
+            invalid={Boolean(fieldErrors.end)}
+            aria-describedby={
+              fieldErrors.end ? `${idPrefix}-end-error` : undefined
+            }
+            disabled={disabled}
+          />
+          <FieldError id={`${idPrefix}-end-error`} message={fieldErrors.end} />
+        </div>
+      </div>
+
+      {durationMinutes !== null && (
+        <div
+          aria-live='polite'
+          className='flex items-center gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-600'
+        >
+          <Clock className='h-3.5 w-3.5 shrink-0 text-[#333d7c]' aria-hidden='true' />
+          <span>
+            Scheduled duration:{' '}
+            <span className='font-semibold text-[#1e2653]'>
+              {formatDurationMinutes(durationMinutes)}
+            </span>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CreateClassDialog({
   close,
   created,
@@ -357,8 +567,10 @@ function CreateClassDialog({
 }) {
   const [course, setCourse] = useState('');
   const [title, setTitle] = useState('');
+  const [date, setDate] = useState(() => getTodayLocalDate());
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
+  const [endManuallyEdited, setEndManuallyEdited] = useState(false);
   const [threshold, setThreshold] = useState('70');
   const [grace, setGrace] = useState('30');
   const [autoRecordingEnabled, setAutoRecordingEnabled] = useState(true);
@@ -419,6 +631,7 @@ function CreateClassDialog({
       graceNum,
     } = validateClassFormFields({
       title,
+      date,
       start,
       end,
       threshold,
@@ -581,61 +794,32 @@ function CreateClassDialog({
                 message={fieldErrors.title}
               />
             </div>
-            <p className='text-xs text-slate-500'>
-              Times use your device time zone (
-              {Intl.DateTimeFormat().resolvedOptions().timeZone}).
-            </p>
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='schedule-start'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Starts at
-                </label>
-                <DateTimePicker
-                  id='schedule-start'
-                  name='start'
-                  value={start}
-                  onChange={(next) => {
-                    setStart(next);
-                    clearFieldError('start', 'end');
-                  }}
-                  invalid={Boolean(fieldErrors.start)}
-                  aria-describedby={
-                    fieldErrors.start ? 'schedule-start-error' : undefined
-                  }
-                  disabled={create.isPending}
-                />
-                <FieldError
-                  id='schedule-start-error'
-                  message={fieldErrors.start}
-                />
-              </div>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='schedule-end'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Ends at
-                </label>
-                <DateTimePicker
-                  id='schedule-end'
-                  name='end'
-                  value={end}
-                  onChange={(next) => {
-                    setEnd(next);
-                    clearFieldError('end');
-                  }}
-                  invalid={Boolean(fieldErrors.end)}
-                  aria-describedby={
-                    fieldErrors.end ? 'schedule-end-error' : undefined
-                  }
-                  disabled={create.isPending}
-                />
-                <FieldError id='schedule-end-error' message={fieldErrors.end} />
-              </div>
-            </div>
+            <ClassScheduleFields
+              idPrefix='schedule'
+              date={date}
+              start={start}
+              end={end}
+              minDate={getTodayLocalDate()}
+              onDateChange={(next) => {
+                setDate(next);
+                clearFieldError('date', 'start');
+              }}
+              onStartChange={(next) => {
+                setStart(next);
+                if (!endManuallyEdited) {
+                  const suggested = suggestEndTime(next);
+                  if (suggested) setEnd(suggested);
+                }
+                clearFieldError('start', 'end');
+              }}
+              onEndChange={(next) => {
+                setEnd(next);
+                setEndManuallyEdited(Boolean(next));
+                clearFieldError('end');
+              }}
+              fieldErrors={fieldErrors}
+              disabled={create.isPending}
+            />
             <div className='grid grid-cols-2 gap-3'>
               <div className='grid gap-1.5 content-start'>
                 <label
@@ -756,10 +940,13 @@ function EditClassDialog({
   close: () => void;
   updated: () => void;
 }) {
-  const initialStart = toLocalDateTimeInput(item.scheduledStartAt);
+  const initialDate = toLocalDateInput(item.scheduledStartAt);
+  const initialStart = toLocalTimeInput(item.scheduledStartAt);
   const [title, setTitle] = useState(item.title);
+  const [date, setDate] = useState(initialDate);
   const [start, setStart] = useState(initialStart);
-  const [end, setEnd] = useState(() => toLocalDateTimeInput(item.plannedEndAt));
+  const [end, setEnd] = useState(() => toLocalTimeInput(item.plannedEndAt));
+  const [endManuallyEdited, setEndManuallyEdited] = useState(true);
   const [threshold, setThreshold] = useState(
     String(item.attendanceThresholdPercent ?? 70),
   );
@@ -806,7 +993,7 @@ function EditClassDialog({
     event.preventDefault();
     if (save.isPending) return;
 
-    const startChanged = start !== initialStart;
+    const startChanged = date !== initialDate || start !== initialStart;
     const {
       errors,
       trimmedTitle,
@@ -816,6 +1003,7 @@ function EditClassDialog({
       graceNum,
     } = validateClassFormFields({
       title,
+      date,
       start,
       end,
       threshold,
@@ -889,61 +1077,31 @@ function EditClassDialog({
               />
               <FieldError id='edit-title-error' message={fieldErrors.title} />
             </div>
-            <p className='text-xs text-slate-500'>
-              Times use your device time zone (
-              {Intl.DateTimeFormat().resolvedOptions().timeZone}).
-            </p>
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='edit-start'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Starts at
-                </label>
-                <DateTimePicker
-                  id='edit-start'
-                  name='start'
-                  value={start}
-                  onChange={(next) => {
-                    setStart(next);
-                    clearFieldError('start', 'end');
-                  }}
-                  invalid={Boolean(fieldErrors.start)}
-                  aria-describedby={
-                    fieldErrors.start ? 'edit-start-error' : undefined
-                  }
-                  disabled={save.isPending}
-                />
-                <FieldError
-                  id='edit-start-error'
-                  message={fieldErrors.start}
-                />
-              </div>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='edit-end'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Ends at
-                </label>
-                <DateTimePicker
-                  id='edit-end'
-                  name='end'
-                  value={end}
-                  onChange={(next) => {
-                    setEnd(next);
-                    clearFieldError('end');
-                  }}
-                  invalid={Boolean(fieldErrors.end)}
-                  aria-describedby={
-                    fieldErrors.end ? 'edit-end-error' : undefined
-                  }
-                  disabled={save.isPending}
-                />
-                <FieldError id='edit-end-error' message={fieldErrors.end} />
-              </div>
-            </div>
+            <ClassScheduleFields
+              idPrefix='edit'
+              date={date}
+              start={start}
+              end={end}
+              onDateChange={(next) => {
+                setDate(next);
+                clearFieldError('date', 'start');
+              }}
+              onStartChange={(next) => {
+                setStart(next);
+                if (!endManuallyEdited) {
+                  const suggested = suggestEndTime(next);
+                  if (suggested) setEnd(suggested);
+                }
+                clearFieldError('start', 'end');
+              }}
+              onEndChange={(next) => {
+                setEnd(next);
+                setEndManuallyEdited(Boolean(next));
+                clearFieldError('end');
+              }}
+              fieldErrors={fieldErrors}
+              disabled={save.isPending}
+            />
             <div className='grid grid-cols-2 gap-3'>
               <div className='grid gap-1.5 content-start'>
                 <label
@@ -1195,21 +1353,60 @@ function ClassAttendance({
 
   const rows = report.data?.ready ? report.data.data.attendance : undefined;
   const unmatched = anonymousPage === page ? report : anonymous;
+  const isRefreshing =
+    details.isFetching ||
+    (status === 'ended' &&
+      (report.isFetching || (anonymousPage !== page && anonymous.isFetching)));
+
+  function handleRefresh() {
+    void details.refetch();
+    if (status === 'ended') {
+      void report.refetch();
+      if (anonymousPage !== page) {
+        void anonymous.refetch();
+      }
+    }
+  }
   const metrics = current
     ? [
-        [
-          'Scheduled duration',
-          formatDurationBetween(current.scheduledStartAt, current.plannedEndAt),
-        ],
-        [
-          'Class duration',
-          current.actualEndAt
-            ? formatDurationBetween(current.scheduledStartAt, current.actualEndAt)
+        {
+          label: 'Scheduled duration',
+          value: formatDurationBetween(
+            current.scheduledStartAt,
+            current.plannedEndAt,
+          ),
+          icon: Clock,
+          iconWrap: 'bg-indigo-50 text-[#333d7c]',
+        },
+        {
+          label: 'Class duration',
+          value: current.actualEndAt
+            ? formatDurationBetween(
+                current.scheduledStartAt,
+                current.actualEndAt,
+              )
             : '—',
-        ],
-        ['Students on roster', current.rosterCount],
-        ['Students who attended', current.attendanceCounts?.attended ?? '—'],
-        ['Marked present', current.attendanceCounts?.present ?? '—'],
+          icon: Timer,
+          iconWrap: 'bg-sky-50 text-sky-600',
+        },
+        {
+          label: 'Students on roster',
+          value: current.rosterCount,
+          icon: Users,
+          iconWrap: 'bg-[#333d7c]/10 text-[#333d7c]',
+        },
+        {
+          label: 'Students who attended',
+          value: current.attendanceCounts?.attended ?? '—',
+          icon: UserCheck,
+          iconWrap: 'bg-emerald-50 text-emerald-600',
+        },
+        {
+          label: 'Marked present',
+          value: current.attendanceCounts?.present ?? '—',
+          icon: CheckCircle2,
+          iconWrap: 'bg-amber-50 text-amber-600',
+        },
       ]
     : [];
 
@@ -1218,6 +1415,10 @@ function ClassAttendance({
     activeItem,
     details.dataUpdatedAt,
   );
+  const scheduleSummary = formatScheduleRange(
+    activeItem.scheduledStartAt,
+    activeItem.plannedEndAt,
+  );
 
   return (
     <section className='space-y-6'>
@@ -1225,7 +1426,7 @@ function ClassAttendance({
         <Button
           variant='outline'
           size='sm'
-          className='rounded-xl bg-white border-slate-200 text-[#1e2653] hover:bg-slate-50'
+          className='rounded-xl bg-white border-slate-200 text-[#1e2653] hover:bg-slate-50 hover:text-[#1e2653]'
           onClick={back}
         >
           <ArrowLeft className='w-4 h-4' />
@@ -1253,13 +1454,35 @@ function ClassAttendance({
             <h1 className='text-2xl sm:text-3xl font-bold tracking-tight break-words'>
               {current?.title ?? item.title}
             </h1>
-            <p className='text-slate-300 text-sm sm:text-base flex items-center gap-2'>
-              <BookOpen className='w-4 h-4 text-yellow-400 shrink-0' />
-              <span>{current?.subjectTitle ?? item.subjectTitle}</span>
-            </p>
+            <div className='flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-300 text-sm sm:text-base'>
+              <p className='flex items-center gap-2'>
+                <BookOpen className='w-4 h-4 text-yellow-400 shrink-0' />
+                <span>{current?.subjectTitle ?? item.subjectTitle}</span>
+              </p>
+              <p className='flex items-center gap-2 text-slate-300/90 text-sm'>
+                <Calendar className='w-4 h-4 text-indigo-300 shrink-0' />
+                <span>
+                  {scheduleSummary.dateLabel} · {scheduleSummary.timeLabel}
+                </span>
+              </p>
+            </div>
           </div>
 
           <div className='flex flex-wrap items-center gap-2.5 shrink-0'>
+            <Button
+              type='button'
+              variant='secondary'
+              disabled={isRefreshing}
+              onClick={handleRefresh}
+              aria-label='Refresh class details'
+              className='rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 h-10 px-4 font-semibold'
+            >
+              <RefreshCw
+                className={cn('w-3.5 h-3.5', isRefreshing && 'animate-spin')}
+                aria-hidden='true'
+              />
+              <span>{isRefreshing ? 'Refreshing…' : 'Refresh'}</span>
+            </Button>
             {current?.canJoin && (
               <Button
                 variant='secondary'
@@ -1270,7 +1493,7 @@ function ClassAttendance({
                 <ExternalLink className='w-3.5 h-3.5' />
               </Button>
             )}
-            {canEdit(status) && (
+            {canEdit(current ?? item, details.dataUpdatedAt || Date.now()) && (
               <Button
                 variant='secondary'
                 className='rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 h-10 px-4 font-semibold'
@@ -1305,12 +1528,13 @@ function ClassAttendance({
 
       {details.isPending && (
         <div className='space-y-4' role='status' aria-label='Loading class details'>
-          <div className='grid grid-cols-2 gap-3 lg:grid-cols-5'>
+          <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-5'>
             {[...Array(5)].map((_, i) => (
-              <Skeleton key={i} className='h-24 rounded-2xl' />
+              <Skeleton key={i} className='h-[116px] rounded-2xl' />
             ))}
           </div>
-          <Skeleton className='h-32 rounded-2xl' />
+          <Skeleton className='h-28 rounded-2xl' />
+          <Skeleton className='h-44 rounded-2xl' />
         </div>
       )}
 
@@ -1330,43 +1554,117 @@ function ClassAttendance({
 
       {current && (
         <>
-          <dl className='grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5'>
-            {metrics.map(([label, value]) => (
+          {/* KPI Cards */}
+          <dl className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-5'>
+            {metrics.map(({ label, value, icon: Icon, iconWrap }) => (
               <div
                 key={label}
-                className='rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs'
+                className='flex h-full flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs'
               >
-                <dt className='text-[11px] font-semibold uppercase tracking-wider text-slate-500'>
-                  {label}
-                </dt>
-                <dd className='mt-1.5 text-xl sm:text-2xl font-bold text-[#1e2653]'>
+                <div className='flex items-start justify-between gap-3'>
+                  <dt className='text-[11px] font-semibold uppercase tracking-wider text-slate-500 leading-snug'>
+                    {label}
+                  </dt>
+                  <div
+                    className={cn(
+                      'w-8 h-8 rounded-xl flex items-center justify-center shrink-0',
+                      iconWrap,
+                    )}
+                  >
+                    <Icon className='w-4 h-4' aria-hidden='true' />
+                  </div>
+                </div>
+                <dd className='mt-3 text-xl sm:text-2xl font-bold tracking-tight text-[#1e2653]'>
                   {value}
                 </dd>
               </div>
             ))}
           </dl>
 
-          <dl className='grid gap-4 rounded-2xl border border-slate-200/80 bg-white p-5 text-sm shadow-xs sm:grid-cols-2 lg:grid-cols-4'>
-            {([
-              ['Scheduled start', formatClassDateTime(current.scheduledStartAt)],
-              ['Planned end', formatClassDateTime(current.plannedEndAt)],
-              ['Actual end', formatClassDateTime(current.actualEndAt ?? null)],
-              ['Google Meet', current.hasMeetSpace ? 'Created' : 'Unavailable'],
-              [
-                'Attendance threshold',
-                formatMetric(current.attendanceThresholdPercent, '%'),
-              ],
-              ['Grace period', formatDurationMinutes(current.gracePeriodMinutes)],
-              ['Created', formatClassDateTime(current.createdAt)],
-              ['Last updated', formatClassDateTime(current.updatedAt)],
-              ['Recording', <ClassRecordingStatus item={current} facilitator />],
-            ] satisfies Array<[string, ReactNode]>).map(([label, value]) => (
-              <div key={label} className='space-y-0.5'>
-                <dt className='text-xs font-medium text-slate-500'>{label}</dt>
-                <dd className='font-semibold text-[#1e2653]'>{value}</dd>
+          {/* Class Recording Section */}
+          <section className='rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs'>
+            <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
+              <div className='flex items-start gap-3.5'>
+                <div className='w-10 h-10 rounded-xl bg-[#333d7c]/10 text-[#333d7c] flex items-center justify-center shrink-0'>
+                  <Video className='w-5 h-5' aria-hidden='true' />
+                </div>
+                <div className='space-y-1.5'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <h2 className='text-base font-bold text-[#1e2653]'>
+                      Class recording
+                    </h2>
+                    <RecordingStatusBadge
+                      status={
+                        current.status === 'cancelled'
+                          ? 'not_enabled'
+                          : current.recordingStatus
+                      }
+                    />
+                    {current.autoRecordingEnabled !== undefined && (
+                      <span
+                        className={cn(
+                          'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+                          current.autoRecordingEnabled
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200',
+                        )}
+                      >
+                        Auto-recording:{' '}
+                        {current.autoRecordingEnabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                    )}
+                  </div>
+                  <p className='text-xs sm:text-sm text-slate-500'>
+                    {current.autoRecordingEnabled
+                      ? 'Automatic Google Meet recording is enabled for this session.'
+                      : 'Automatic Google Meet recording was not enabled for this session.'}
+                  </p>
+                </div>
               </div>
-            ))}
-          </dl>
+
+              <div className='sm:text-right shrink-0'>
+                <ClassRecordingStatus item={current} facilitator />
+              </div>
+            </div>
+          </section>
+
+          {/* Schedule & Rules Metadata */}
+          <section className='rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs space-y-4'>
+            <div className='flex items-center gap-2.5'>
+              <Calendar className='w-4 h-4 text-[#333d7c]' aria-hidden='true' />
+              <h2 className='text-base font-bold text-[#1e2653]'>
+                Schedule & attendance rules
+              </h2>
+            </div>
+            <dl className='grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4'>
+              {([
+                ['Scheduled start', formatClassDateTime(current.scheduledStartAt)],
+                ['Planned end', formatClassDateTime(current.plannedEndAt)],
+                ['Actual end', formatClassDateTime(current.actualEndAt ?? null)],
+                ['Google Meet', current.hasMeetSpace ? 'Created' : 'Unavailable'],
+                [
+                  'Attendance threshold',
+                  formatMetric(current.attendanceThresholdPercent, '%'),
+                ],
+                [
+                  'Grace period',
+                  formatDurationMinutes(current.gracePeriodMinutes),
+                ],
+                ['Created', formatClassDateTime(current.createdAt)],
+                ['Last updated', formatClassDateTime(current.updatedAt)],
+              ] satisfies Array<[string, ReactNode]>).map(([label, value]) => (
+                <div
+                  key={label}
+                  className='rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-1'
+                >
+                  <dt className='text-xs font-medium text-slate-500'>
+                    {label}
+                  </dt>
+                  <dd className='font-semibold text-[#1e2653]'>{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
         </>
       )}
 
@@ -1452,12 +1750,6 @@ function ClassAttendance({
             </div>
           )}
 
-          {rows?.length === 0 && (
-            <p className='text-sm text-slate-600'>
-              No attendance records were found.
-            </p>
-          )}
-
           {report.data?.ready &&
             report.data.data.hasConferenceRecord === false &&
             !!rows?.length && (
@@ -1470,57 +1762,12 @@ function ClassAttendance({
               </p>
             )}
 
-          {!!rows?.length && (
-            <div className='overflow-hidden rounded-xl border border-slate-200'>
-              <Table>
-                <TableHeader className='bg-slate-50'>
-                  <TableRow>
-                    <TableHead>Student</TableHead>
-                    <TableHead>Attended</TableHead>
-                    <TableHead>Attended time</TableHead>
-                    <TableHead>Attendance</TableHead>
-                    <TableHead>Status</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {rows.map((row) => (
-                    <TableRow key={row.student_id}>
-                      <TableCell>
-                        <button
-                          type='button'
-                          className='font-semibold text-[#333d7c] hover:text-[#1e2653] hover:underline text-left'
-                          onClick={() => setStudent(row)}
-                        >
-                          {row.full_name}
-                        </button>
-                        <div className='text-xs text-slate-500'>
-                          {row.email}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        {Number(row.attended_minutes) > 0 ? 'Yes' : 'No'}
-                      </TableCell>
-                      <TableCell>
-                        {formatDurationMinutes(row.attended_minutes)}
-                      </TableCell>
-                      <TableCell>
-                        {formatMetric(row.attendance_percentage, '%')}
-                      </TableCell>
-                      <TableCell>
-                        <span
-                          className={cn(
-                            'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold capitalize',
-                            attendanceStatusPill(row.attendance_status),
-                          )}
-                        >
-                          {statusLabel(row.attendance_status)}
-                        </span>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+          {rows && (
+            <StudentAttendanceTable
+              rows={rows}
+              onSelectStudent={setStudent}
+              formatMetric={formatMetric}
+            />
           )}
 
           <ClassPagination
@@ -1778,10 +2025,10 @@ export default function FacilitatorClasses() {
                       <Skeleton className='h-4 w-1/2 max-w-xs' />
                     </div>
                   </div>
-                  <div className='flex items-center gap-2.5'>
-                    <Skeleton className='h-7 w-28 rounded-full' />
+                  <div className='flex items-center gap-2'>
                     <Skeleton className='h-9 w-28 rounded-xl' />
-                    <Skeleton className='h-9 w-32 rounded-xl' />
+                    <Skeleton className='h-9 w-28 rounded-xl' />
+                    <Skeleton className='h-9 w-9 rounded-xl' />
                   </div>
                 </div>
               ))}
@@ -1833,6 +2080,13 @@ export default function FacilitatorClasses() {
                       Date.parse(item.scheduledStartAt) - 5 * 60_000 &&
                       !item.actualEndAt));
 
+                const showEditAction = canEdit(
+                  item,
+                  classes.dataUpdatedAt || Date.now(),
+                );
+                const showEndAction = canEnd(item.status);
+                const hasMoreActions = showEditAction || showEndAction;
+
                 return (
                   <article
                     key={item.id}
@@ -1858,18 +2112,31 @@ export default function FacilitatorClasses() {
                             </span>
                           </div>
 
-                          <h2 className='text-base sm:text-lg font-bold text-[#1e2653] break-words leading-snug'>
-                            <button
-                              type='button'
-                              className='text-left hover:text-[#333d7c] hover:underline'
-                              onClick={() => {
-                                setJoinError('');
-                                setReport(item);
-                              }}
+                          <div className='flex flex-wrap items-center gap-2.5'>
+                            <h2 className='text-base sm:text-lg font-bold text-[#1e2653] break-words leading-snug'>
+                              <button
+                                type='button'
+                                className='text-left hover:text-[#333d7c] hover:underline'
+                                onClick={() => {
+                                  setJoinError('');
+                                  setReport(item);
+                                }}
+                              >
+                                {item.title}
+                              </button>
+                            </h2>
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold whitespace-nowrap shrink-0',
+                                statusMeta.badge,
+                              )}
                             >
-                              {item.title}
-                            </button>
-                          </h2>
+                              {statusMeta.isLive && (
+                                <span className='w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse' />
+                              )}
+                              {statusMeta.label}
+                            </span>
+                          </div>
 
                           <div className='flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs sm:text-sm text-slate-500 pt-0.5'>
                             <span className='inline-flex items-center gap-1.5'>
@@ -1888,74 +2155,81 @@ export default function FacilitatorClasses() {
                         </div>
                       </div>
 
-                      {/* Right: Status Badge & Actions */}
-                      <div className='flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-2.5 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0'>
-                        <span
-                          className={cn(
-                            'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold whitespace-nowrap',
-                            statusMeta.badge,
-                          )}
+                      {/* Right: Actions */}
+                      <div className='flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 pt-3 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0'>
+                        <Button
+                          size='sm'
+                          variant={isJoinable ? 'outline' : 'default'}
+                          className={
+                            isJoinable
+                              ? 'rounded-xl h-9 px-3.5 font-semibold border-slate-200 text-[#1e2653] hover:bg-slate-50'
+                              : 'bg-[#333d7c] text-white hover:bg-[#1e2653] rounded-xl h-9 px-4 font-semibold shadow-xs'
+                          }
+                          onClick={() => {
+                            setJoinError('');
+                            setReport(item);
+                          }}
                         >
-                          {statusMeta.isLive && (
-                            <span className='w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse' />
-                          )}
-                          {statusMeta.label}
-                        </span>
+                          View details
+                        </Button>
 
-                        <div className='flex flex-wrap items-center gap-2'>
-                          {isJoinable && (
-                            <Button
-                              size='sm'
-                              variant='outline'
-                              className='rounded-xl h-9 px-3.5 font-semibold border-slate-200 hover:bg-slate-50'
-                              onClick={() => void joinClass(item.id)}
-                            >
-                              <span>Join Meet</span>
-                              <ExternalLink className='w-3.5 h-3.5' />
-                            </Button>
-                          )}
-                          {canEdit(item.status) && (
-                            <Button
-                              size='sm'
-                              variant='outline'
-                              className='rounded-xl h-9 px-3.5 font-semibold border-slate-200 hover:bg-slate-50'
-                              onClick={() => {
-                                setNotice('');
-                                setEditing(item);
-                              }}
-                            >
-                              <Pencil className='w-3.5 h-3.5' />
-                              <span>Edit</span>
-                            </Button>
-                          )}
-                          {canEnd(item.status) && (
-                            <Button
-                              size='sm'
-                              variant='outline'
-                              className={cn(
-                                'rounded-xl h-9 px-3.5 font-semibold',
-                                item.status === 'ending'
-                                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                                  : 'border-rose-200 text-rose-700 hover:bg-rose-50 hover:text-rose-800',
-                              )}
-                              onClick={() => openEnd(item)}
-                            >
-                              {item.status === 'ending'
-                                ? 'Retry ending'
-                                : 'End class'}
-                            </Button>
-                          )}
+                        {isJoinable && (
                           <Button
                             size='sm'
                             className='bg-[#333d7c] text-white hover:bg-[#1e2653] rounded-xl h-9 px-4 font-semibold shadow-xs'
-                            onClick={() => {
-                              setJoinError('');
-                              setReport(item);
-                            }}
+                            onClick={() => void joinClass(item.id)}
                           >
-                            View details
+                            <span>Join Meet</span>
+                            <ExternalLink className='w-3.5 h-3.5' />
                           </Button>
-                        </div>
+                        )}
+
+                        {hasMoreActions && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type='button'
+                                size='icon-sm'
+                                variant='outline'
+                                aria-label={`More actions for ${item.title}`}
+                                className='h-9 w-9 rounded-xl border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-[#1e2653]'
+                              >
+                                <MoreVertical className='w-4 h-4' />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align='end'
+                              className='w-44 rounded-xl border-slate-200 p-1.5 shadow-lg'
+                            >
+                              {showEditAction && (
+                                <DropdownMenuItem
+                                  className='cursor-pointer rounded-lg px-2.5 py-2 text-sm font-medium text-slate-700'
+                                  onSelect={() => {
+                                    setNotice('');
+                                    setEditing(item);
+                                  }}
+                                >
+                                  <Pencil className='w-4 h-4 text-slate-500' />
+                                  <span>Edit class</span>
+                                </DropdownMenuItem>
+                              )}
+                              {showEndAction && (
+                                <DropdownMenuItem
+                                  variant='destructive'
+                                  className='cursor-pointer rounded-lg px-2.5 py-2 text-sm font-medium'
+                                  onSelect={() => openEnd(item)}
+                                >
+                                  <OctagonX className='w-4 h-4' />
+                                  <span>
+                                    {item.status === 'ending'
+                                      ? 'Retry ending'
+                                      : 'End class'}
+                                  </span>
+                                </DropdownMenuItem>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
                       </div>
                     </div>
                   </article>

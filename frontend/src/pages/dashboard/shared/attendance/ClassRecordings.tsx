@@ -30,7 +30,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useClassRecordingStatus } from '@/hooks/useClassRecordingStatus';
 import { cn } from '@/lib/utils';
 import api from '@/services/api';
-import { classError, listClasses, listStudentClasses } from '@/services/classes';
+import {
+  classError,
+  listClasses,
+  listStudentClasses,
+  refetchClassRecordings,
+} from '@/services/classes';
 import { formatClassDateTime, formatScheduleRange } from '@/utils/classSchedule';
 
 const card =
@@ -823,7 +828,7 @@ function RecordingDetails({
   const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
 
   const refetch = useMutation({
-    mutationFn: () => api.post(`/classes/${classId}/recordings/refetch`),
+    mutationFn: () => refetchClassRecordings(classId),
     onSuccess: () => {
       void status.refetch();
       void queryClient.invalidateQueries({
@@ -873,6 +878,7 @@ function RecordingDetails({
   const activeIndex = activeClip
     ? data.clips.findIndex((clip) => clip.id === activeClip.id)
     : 0;
+  const isAvailable = data.clips.length > 0 || data.status === 'available';
 
   const recordingActions = (
     <>
@@ -884,30 +890,30 @@ function RecordingDetails({
           Last checked {formatClassDateTime(data.lastCheckedAt)}
         </p>
       )}
-      <div className='flex flex-wrap gap-2.5'>
-        {(!activeClip || facilitator) && (
+      {!isAvailable && (
+        <div className='flex flex-wrap gap-2.5'>
           <Button
             type='button'
             variant='outline'
             className={secondary}
-            disabled={status.isFetching}
+            disabled={status.isFetching || refetch.isPending}
             onClick={() => void status.refetch()}
           >
             <RefreshCw className={cn('h-4 w-4', status.isFetching && 'animate-spin')} />
             Refresh status
           </Button>
-        )}
-        {facilitator && data.canRefetch && (
-          <Button
-            type='button'
-            className={primary}
-            disabled={refetch.isPending}
-            onClick={() => refetch.mutate()}
-          >
-            {refetch.isPending ? 'Requesting…' : 'Refetch recordings'}
-          </Button>
-        )}
-      </div>
+          {facilitator && data.canRefetch && (
+            <Button
+              type='button'
+              className={primary}
+              disabled={refetch.isPending || status.isFetching}
+              onClick={() => refetch.mutate()}
+            >
+              {refetch.isPending ? 'Requesting…' : 'Refetch recordings'}
+            </Button>
+          )}
+        </div>
+      )}
       {refetch.isSuccess && (
         <p role='status' className='flex items-center gap-2 text-sm text-emerald-800'>
           <CheckCircle2 className='h-4 w-4 shrink-0' />

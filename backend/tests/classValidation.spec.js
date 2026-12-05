@@ -150,3 +150,57 @@ test('createClass rejects duplicate active class title in the same course with H
     restore();
   }
 });
+
+test('updateClass rejects edits once scheduled_start_at has passed with HTTP 409', async () => {
+  let rolledBack = false;
+  let released = false;
+  const startedClassId = '55555555-5555-4555-8555-555555555555';
+  const mockClient = {
+    async query(sql) {
+      if (sql.includes('SELECT * FROM classes')) {
+        return {
+          rowCount: 1,
+          rows: [{
+            id: startedClassId,
+            subject_id: VALID_SUBJECT,
+            facilitator_id: VALID_FACILITATOR,
+            status: 'scheduled',
+            scheduled_start_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+            planned_end_at: new Date(Date.now() + 55 * 60_000).toISOString(),
+            attendance_threshold_percent: 70,
+            grace_period_minutes: 30,
+            recording_auto_enabled: true,
+          }],
+        };
+      }
+      if (sql === 'ROLLBACK') rolledBack = true;
+      return { rowCount: 0, rows: [] };
+    },
+    release() {
+      released = true;
+    },
+  };
+
+  const { service, restore } = loadClassServiceWithPoolMock({
+    connect: async () => mockClient,
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        service.updateClass({
+          facilitatorId: VALID_FACILITATOR,
+          isAdmin: false,
+          classId: startedClassId,
+          input: { title: 'Updated Mid-Class Title' },
+        }),
+      (err) =>
+        err.status === 409 &&
+        err.message === 'Classes cannot be edited once they have started',
+    );
+    assert.equal(rolledBack, true);
+    assert.equal(released, true);
+  } finally {
+    restore();
+  }
+});

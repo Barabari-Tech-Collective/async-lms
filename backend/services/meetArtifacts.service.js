@@ -21,7 +21,12 @@ async function syncRecordings(meetJob, service) {
       conference = saved.conference_record_name;
     }
   }
-  const recordings = conference ? await service.listRecordings(conference) : [];
+  if (!conference) {
+    const error = new GoogleMeetError('No Meet recording found yet', { retryable: false });
+    error.noRecording = true;
+    throw error;
+  }
+  const recordings = await service.listRecordings(conference);
   if (!recordings.length) {
     const error = new GoogleMeetError('No Meet recording found yet', { retryable: true });
     error.noRecording = true;

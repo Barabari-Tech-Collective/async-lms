@@ -318,6 +318,11 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       error.status = 409;
       throw error;
     }
+    if (Date.now() >= new Date(row.scheduled_start_at).getTime()) {
+      const error = new Error('Classes cannot be edited once they have started');
+      error.status = 409;
+      throw error;
+    }
     const { start, end } = validateSchedule(
       input.scheduledStartAt || row.scheduled_start_at,
       input.plannedEndAt || row.planned_end_at,

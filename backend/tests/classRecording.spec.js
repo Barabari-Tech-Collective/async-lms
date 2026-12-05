@@ -303,3 +303,26 @@ test('Meet supports creating and updating spaces with automatic recording disabl
     }],
   ]);
 });
+
+test('recording sync fails immediately without retries when no conference record exists', async () => {
+  pg.query = async (sql) => {
+    if (sql.startsWith('SELECT * FROM classes')) {
+      return {
+        rows: [{
+          meet_uri: 'https://meet.google.com/abc-defg-hij',
+          scheduled_start_at: '2026-03-01T10:00:00Z',
+          actual_end_at: '2026-03-01T11:00:00Z',
+        }],
+      };
+    }
+    return { rows: [] };
+  };
+  const service = {
+    listConferenceRecords: async () => [],
+    listRecordings: async () => assert.fail('listRecordings must not be called without a conference'),
+  };
+  await assert.rejects(
+    () => syncRecordings({ class_id: classId }, service),
+    { retryable: false, noRecording: true },
+  );
+});

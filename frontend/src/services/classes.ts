@@ -29,6 +29,11 @@ export async function getClassRecordingStatus(id: string) {
   return data.data;
 }
 
+export async function refetchClassRecordings(id: string) {
+  const { data } = await api.post(`/classes/${id}/recordings/refetch`);
+  return data;
+}
+
 export async function listStudentClasses(
   page: number,
   recordings = false,

@@ -538,8 +538,28 @@ async function finalizeNoConferenceAttendance(classId) {
   await calculateAttendance(classId);
   await pool.query(
     `UPDATE classes
-        SET status = 'ended', updated_at = NOW()
+        SET status = 'ended',
+            recording_status = CASE
+              WHEN recording_status = 'processing' THEN 'not_found'
+              ELSE recording_status
+            END,
+            recording_checked_at = CASE
+              WHEN recording_status = 'processing' THEN NOW()
+              ELSE recording_checked_at
+            END,
+            updated_at = NOW()
       WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
+    [classId],
+  );
+  await pool.query(
+    `UPDATE meet_jobs
+        SET state = 'failed',
+            completed_at = NOW(),
+            error_summary = 'NO_RECORDING',
+            updated_at = NOW()
+      WHERE class_id = $1
+        AND operation = 'sync_recordings'
+        AND state IN ('pending', 'retrying')`,
     [classId],
   );
 }
