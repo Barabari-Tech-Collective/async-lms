@@ -25,6 +25,7 @@ const pool = require('./config/pg');
 const { normalizeMeetUserId } = require('./utils/meetIdentity');
 const { syncRecordings, selectConferenceRecord, getMeetingCode } = require('./services/meetArtifacts.service');
 const { recordingFailureCode } = require('./services/recordingDiagnostics');
+const { queueCalendarSync, syncCalendarEvent, markCalendarSyncFailed } = require('./services/googleCalendar.service');
 
 const WORKER_CONCURRENCY = parseInt(
   process.env.MEET_WORKER_CONCURRENCY || '2',
@@ -104,6 +105,7 @@ async function processMeetJob(job) {
   } catch (error) {
     const retryable =
       (error instanceof GoogleMeetError && error.retryable) ||
+      (claimedJob.operation === 'sync_calendar_event' && error.retryable) ||
       isTransientInfrastructureError(error);
     if (claimedJob.operation === 'sync_recordings') {
       const delays = [3, 5, 10, 10];
@@ -125,6 +127,16 @@ async function processMeetJob(job) {
       5000 * 2 ** Math.max(claimedJob.attempt_count - 1, 0),
       MAX_RETRY_DELAY_MS,
     );
+
+    if (claimedJob.operation === 'sync_calendar_event') {
+      if (retryable && claimedJob.attempt_count < 3) {
+        await markMeetJobRetrying(claimedJob.id, error, retryDelay);
+        return;
+      }
+      await markCalendarSyncFailed(claimedJob);
+      await markMeetJobFailed(claimedJob.id, error);
+      return;
+    }
 
     if (retryable && job.attemptsMade + 1 < job.opts.attempts) {
       await markMeetJobRetrying(claimedJob.id, error, retryDelay);
@@ -157,6 +169,7 @@ async function processMeetJob(job) {
 }
 
 async function executeOperation(meetJob) {
+  if (meetJob.operation === 'sync_calendar_event') return syncCalendarEvent(meetJob);
   const service = getService();
 
   switch (meetJob.operation) {
@@ -251,16 +264,31 @@ async function createMeetSpace(meetJob, service) {
   }
 
   const updateStartedAt = Date.now();
-  const updateResult = await pool.query(
-    `UPDATE classes
+  const client = await pool.connect();
+  let updateResult;
+  try {
+    await client.query('BEGIN');
+    updateResult = await client.query(
+      `UPDATE classes
         SET status = 'scheduled',
             recording_status = CASE WHEN $2 THEN 'scheduled' ELSE 'not_enabled' END,
             recording_auto_enabled = $2,
+            calendar_sync_revision = 1,
+            calendar_sync_status = 'pending',
             updated_at = NOW()
       WHERE id = $1
-        AND status = 'creating'`,
-    [meetJob.class_id, autoRecordingEnabled],
-  );
+        AND status = 'creating'
+      RETURNING id, calendar_sync_revision`,
+      [meetJob.class_id, autoRecordingEnabled],
+    );
+    if (updateResult.rowCount) await queueCalendarSync(client, updateResult.rows[0]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
   logTiming('create_meet_space', meetJob.class_id, 'class_persist', updateStartedAt);
   if (!updateResult.rowCount) {
     const current = await pool.query(

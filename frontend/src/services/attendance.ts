@@ -56,6 +56,12 @@ export interface UpcomingClass {
   actualEndAt?: string;
   recordingStatus?: string;
   autoRecordingEnabled?: boolean;
+  calendarSyncStatus?: 'not_started' | 'pending' | 'synced' | 'failed';
+  calendarEventExists?: boolean;
+  subjectId?: string;
+  collegeId?: string | null;
+  collegeName?: string | null;
+  batch?: string | null;
   attendanceThresholdPercent?: number;
   gracePeriodMinutes?: number;
   status: string;

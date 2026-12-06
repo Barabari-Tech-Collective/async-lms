@@ -1029,8 +1029,16 @@ pool.on('error', (err, client) => {
         ALTER TABLE meet_jobs DROP CONSTRAINT IF EXISTS meet_jobs_operation_check;
         ALTER TABLE meet_jobs ADD CONSTRAINT meet_jobs_operation_check CHECK (operation IN (
           'create_meet_space', 'end_meet_space', 'sync_meet_sessions',
-          'calculate_attendance', 'cleanup_memberships', 'sync_recordings'
+          'calculate_attendance', 'cleanup_memberships', 'sync_recordings', 'sync_calendar_event'
         ));
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_id UUID REFERENCES colleges(id) ON DELETE SET NULL;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_all_colleges BOOLEAN NOT NULL DEFAULT false;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_batch TEXT;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS google_calendar_event_id TEXT;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS google_calendar_id TEXT;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS calendar_sync_revision INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS calendar_sync_status TEXT NOT NULL DEFAULT 'not_started';
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS calendar_synced_at TIMESTAMPTZ;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_status TEXT NOT NULL DEFAULT 'not_enabled';
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_checked_at TIMESTAMPTZ;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_auto_enabled BOOLEAN;

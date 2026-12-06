@@ -14,6 +14,7 @@ const meetActionLimiter = rateLimit({
 });
 
 router.post('/', verifyToken, isAdminOrFacilitator, controller.create);
+router.get('/audience', verifyToken, isAdminOrFacilitator, controller.audience);
 router.get('/student', verifyToken, controller.listStudentClasses);
 router.get('/students', verifyToken, isAdminOrFacilitator, controller.listClassStudents);
 router.get('/dashboard/overview', verifyToken, isAdminOrFacilitator, controller.dashboardOverview);

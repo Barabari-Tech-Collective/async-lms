@@ -84,7 +84,7 @@ import {
   getStudentClassAttendance,
   listClasses,
   listClassCourses,
-  loadClassRoster,
+  loadClassAudience,
   updateScheduledClass,
 } from '@/services/classes';
 import type { AttendanceRow, ClassFilter } from '@/services/classes';
@@ -274,6 +274,8 @@ function QueryError({
 
 type ClassFormField =
   | 'course'
+  | 'college'
+  | 'batch'
   | 'title'
   | 'date'
   | 'start'
@@ -285,6 +287,8 @@ type ClassFieldErrors = Partial<Record<ClassFormField, string>>;
 
 const backendFieldMap: Record<string, ClassFormField> = {
   subjectId: 'course',
+  collegeId: 'college',
+  batch: 'batch',
   title: 'title',
   scheduledStartAt: 'start',
   plannedEndAt: 'end',
@@ -558,6 +562,47 @@ function ClassScheduleFields({
   );
 }
 
+function ClassIntegrations({ item }: { item?: UpcomingClass }) {
+  const calendarStatus = item?.calendarSyncStatus;
+  const updating = item?.calendarEventExists;
+  const calendarText = {
+    not_started: !item || item.status === 'creating'
+      ? 'Sends to the facilitator’s email after Meet setup.'
+      : 'No Calendar invitation has been sent.',
+    pending: updating ? 'Updating the invitation with the saved class details.' : 'Sending the invitation to the facilitator.',
+    synced: 'In sync with the saved class schedule.',
+    failed: updating ? 'The update failed. Calendar may still show the previous time.' : 'The Calendar invitation could not be sent.',
+  }[calendarStatus ?? 'not_started'];
+
+  return (
+    <section aria-label='Google Meet and Calendar' aria-live='polite'
+      className='grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2'>
+      <div className='flex items-start gap-2.5'>
+        <Video className='mt-0.5 h-4 w-4 shrink-0 text-indigo-600' aria-hidden='true' />
+        <div>
+          <p className='text-sm font-semibold text-slate-800'>Google Meet</p>
+          <p className='text-xs leading-relaxed text-slate-600'>
+            {item?.hasMeetSpace && item.status !== 'creating'
+              ? 'Meeting link created.'
+              : item?.status === 'failed'
+                ? 'Meeting setup failed.'
+                : item ? 'Setting up the meeting and facilitator co-host.' : 'Creates a meeting and adds the facilitator as co-host.'}
+          </p>
+        </div>
+      </div>
+      <div className='flex items-start gap-2.5'>
+        <Calendar className='mt-0.5 h-4 w-4 shrink-0 text-indigo-600' aria-hidden='true' />
+        <div>
+          <p className='text-sm font-semibold text-slate-800'>Calendar invitation</p>
+          <p className={cn('text-xs leading-relaxed', calendarStatus === 'failed' ? 'text-rose-700' : 'text-slate-600')}>
+            {calendarText}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function CreateClassDialog({
   close,
   created,
@@ -566,6 +611,8 @@ function CreateClassDialog({
   created: () => void;
 }) {
   const [course, setCourse] = useState('');
+  const [collegeId, setCollegeId] = useState('all');
+  const [batch, setBatch] = useState('all');
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(() => getTodayLocalDate());
   const [start, setStart] = useState('');
@@ -581,12 +628,16 @@ function CreateClassDialog({
     queryKey: ['class-courses'],
     queryFn: listClassCourses,
   });
-  const roster = useQuery({
-    queryKey: ['class-roster', course],
-    queryFn: ({ signal }) => loadClassRoster(course, signal),
+  const audience = useQuery({
+    queryKey: ['class-audience', course],
+    queryFn: ({ signal }) => loadClassAudience(course, signal),
     enabled: Boolean(course),
     staleTime: 0,
   });
+  const college = audience.data?.find((item) => item.id === collegeId);
+  const studentCount = batch === 'all'
+    ? college?.studentCount
+    : college?.batches.find((item) => item.value === batch)?.studentCount;
   const create = useMutation({
     mutationFn: createScheduledClass,
     onSuccess: created,
@@ -641,12 +692,10 @@ function CreateClassDialog({
 
     if (!course) {
       errors.course = 'Please select a course.';
-    } else if (roster.isFetching) {
-      errors.course = 'Please wait while enrolled students finish loading.';
-    } else if (roster.isError) {
-      errors.course = 'Unable to load enrolled students. Please retry.';
-    } else if (!roster.data?.length) {
-      errors.course = 'No eligible students are enrolled in this course.';
+    } else if (!college) {
+      errors.college = 'Select an eligible college.';
+    } else if (!studentCount) {
+      errors.batch = 'Select a batch with enrolled students.';
     }
 
     if (Object.keys(errors).length > 0) {
@@ -658,7 +707,8 @@ function CreateClassDialog({
     const payload = {
       title: trimmedTitle,
       subjectId: course,
-      studentIds: roster.data!,
+      collegeId,
+      batch,
       scheduledStartAt: startDate!.toISOString(),
       plannedEndAt: endDate!.toISOString(),
       attendanceThresholdPercent: thresholdNum,
@@ -690,8 +740,7 @@ function CreateClassDialog({
             Schedule a class
           </DialogTitle>
           <DialogDescription>
-            All eligible students enrolled in the selected course will be
-            included.
+            Choose one college or all available colleges, then select a batch.
           </DialogDescription>
         </DialogHeader>
         <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
@@ -712,7 +761,9 @@ function CreateClassDialog({
                 }
                 onChange={(event) => {
                   setCourse(event.target.value);
-                  clearFieldError('course');
+                  setCollegeId('all');
+                  setBatch('all');
+                  clearFieldError('course', 'college', 'batch');
                 }}
                 className={cn(
                   'h-10 rounded-xl border border-slate-200 bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20',
@@ -745,25 +796,77 @@ function CreateClassDialog({
                 You have no assigned courses.
               </p>
             )}
-            {course && (
-              <div
-                aria-live='polite'
-                className='rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-sm text-slate-600'
-              >
-                {roster.isFetching ? (
-                  'Loading enrolled students…'
-                ) : roster.isError ? (
-                  <QueryError
-                    error={roster.error}
-                    retry={() => void roster.refetch()}
-                  />
-                ) : roster.data?.length ? (
-                  `${roster.data.length} enrolled students included`
-                ) : (
-                  'No eligible students are enrolled in this course.'
-                )}
+            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-3'>
+              <legend className='px-1 text-sm font-semibold text-slate-800'>Class audience</legend>
+              <div className='flex min-w-0 flex-col gap-4'>
+                <div className='flex min-w-0 flex-col gap-1.5'>
+                  <label htmlFor='schedule-college' className='text-sm font-medium text-slate-700'>
+                    College
+                  </label>
+                  <select
+                    id='schedule-college'
+                    value={collegeId}
+                    disabled={!audience.data?.length || audience.isError}
+                    aria-invalid={Boolean(fieldErrors.college) || undefined}
+                    aria-describedby={fieldErrors.college ? 'schedule-college-error' : undefined}
+                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    onChange={(event) => {
+                      setCollegeId(event.target.value);
+                      setBatch('all');
+                      clearFieldError('college', 'batch');
+                    }}
+                  >
+                    <option value='all'>All Colleges</option>
+                    {audience.data?.filter((option) => option.id !== 'all').map((option) => (
+                      <option key={option.id} value={option.id}>{option.name}</option>
+                    ))}
+                  </select>
+                  <FieldError id='schedule-college-error' message={fieldErrors.college} />
+                </div>
+                <div className='flex min-w-0 flex-col gap-1.5'>
+                  <label htmlFor='schedule-batch' className='text-sm font-medium text-slate-700'>
+                    Batch
+                  </label>
+                  <select
+                    id='schedule-batch'
+                    value={batch}
+                    disabled={!college}
+                    aria-invalid={Boolean(fieldErrors.batch) || undefined}
+                    aria-describedby={fieldErrors.batch ? 'schedule-batch-error' : undefined}
+                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    onChange={(event) => {
+                      setBatch(event.target.value);
+                      clearFieldError('batch');
+                    }}
+                  >
+                    <option value='all'>All batches</option>
+                    {college?.batches.map((option) => (
+                      <option key={option.value} value={option.value}>{option.value}</option>
+                    ))}
+                  </select>
+                  <FieldError id='schedule-batch-error' message={fieldErrors.batch} />
+                </div>
+                <div
+                  aria-live='polite'
+                  className='rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600'
+                >
+                  {!course ? (
+                    'Choose a course to see eligible colleges and batches.'
+                  ) : audience.isFetching ? (
+                    'Loading enrolled students…'
+                  ) : audience.isError ? (
+                    <QueryError
+                      error={audience.error}
+                      retry={() => void audience.refetch()}
+                    />
+                  ) : studentCount ? (
+                    `${studentCount} ${studentCount === 1 ? 'student' : 'students'} on the class roster`
+                  ) : (
+                    'No eligible students match this audience.'
+                  )}
+                </div>
               </div>
-            )}
+            </fieldset>
             <div className='grid gap-1.5'>
               <label
                 htmlFor='schedule-title'
@@ -898,6 +1001,7 @@ function CreateClassDialog({
                 setFormError('');
               }}
             />
+            <ClassIntegrations />
           </fieldset>
           {formError && (
             <div
@@ -938,14 +1042,21 @@ function EditClassDialog({
 }: {
   item: UpcomingClass;
   close: () => void;
-  updated: () => void;
+  updated: (item: UpcomingClass) => void;
 }) {
   const initialDate = toLocalDateInput(item.scheduledStartAt);
   const initialStart = toLocalTimeInput(item.scheduledStartAt);
+  const initialEnd = toLocalTimeInput(item.plannedEndAt);
+  const initialCourse = item.subjectId ?? '';
+  const initialCollege = item.collegeId ?? 'all';
+  const initialBatch = item.batch ?? 'all';
+  const [course, setCourse] = useState(initialCourse);
+  const [collegeId, setCollegeId] = useState(initialCollege);
+  const [batch, setBatch] = useState(initialBatch);
   const [title, setTitle] = useState(item.title);
   const [date, setDate] = useState(initialDate);
   const [start, setStart] = useState(initialStart);
-  const [end, setEnd] = useState(() => toLocalTimeInput(item.plannedEndAt));
+  const [end, setEnd] = useState(initialEnd);
   const [endManuallyEdited, setEndManuallyEdited] = useState(true);
   const [threshold, setThreshold] = useState(
     String(item.attendanceThresholdPercent ?? 70),
@@ -956,6 +1067,17 @@ function EditClassDialog({
   );
   const [fieldErrors, setFieldErrors] = useState<ClassFieldErrors>({});
   const [formError, setFormError] = useState('');
+  const timeChanged = date !== initialDate || start !== initialStart || end !== initialEnd;
+  const calendarDetailsChanged = timeChanged || title.trim() !== item.title || course !== initialCourse;
+  const audienceChanged = course !== initialCourse || collegeId !== initialCollege || batch !== initialBatch;
+  const courses = useQuery({ queryKey: ['class-courses'], queryFn: listClassCourses });
+  const audience = useQuery({
+    queryKey: ['class-audience', course],
+    queryFn: ({ signal }) => loadClassAudience(course, signal),
+    enabled: Boolean(course),
+  });
+  const college = audience.data?.find((option) => option.id === collegeId);
+  const audienceCount = batch === 'all' ? college?.studentCount : college?.batches.find(({ value }) => value === batch)?.studentCount;
 
   const save = useMutation({
     mutationFn: (payload: Parameters<typeof updateScheduledClass>[1]) =>
@@ -1011,6 +1133,11 @@ function EditClassDialog({
       requireFutureStart: startChanged,
     });
 
+    if (audienceChanged) {
+      if (!course) errors.course = 'Select a course.';
+      else if (!college) errors.college = 'Select an eligible college.';
+      else if (!audienceCount) errors.batch = 'Select a batch with enrolled students.';
+    }
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
       setFormError('');
@@ -1022,10 +1149,15 @@ function EditClassDialog({
     save.mutate({
       title: trimmedTitle,
       ...(startChanged ? { scheduledStartAt: startDate!.toISOString() } : {}),
-      plannedEndAt: endDate!.toISOString(),
+      ...(date !== initialDate || end !== initialEnd ? { plannedEndAt: endDate!.toISOString() } : {}),
       attendanceThresholdPercent: thresholdNum,
       gracePeriodMinutes: graceNum,
       autoRecordingEnabled,
+      ...(audienceChanged && {
+        subjectId: course,
+        collegeId,
+        batch,
+      }),
     });
   }
 
@@ -1051,6 +1183,68 @@ function EditClassDialog({
         </DialogHeader>
         <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
           <fieldset disabled={save.isPending} className='grid gap-4'>
+            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-3'>
+              <legend className='px-1 text-sm font-semibold text-slate-800'>Class audience</legend>
+              <div className='flex min-w-0 flex-col gap-4'>
+                <div className='flex min-w-0 flex-col gap-1.5'>
+                  <label htmlFor='edit-course' className='text-sm font-medium text-slate-700'>Course</label>
+                  <select id='edit-course' value={course} aria-invalid={Boolean(fieldErrors.course)}
+                    aria-describedby='edit-course-error' className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm'
+                    onChange={(event) => {
+                      setCourse(event.target.value);
+                      setCollegeId('all');
+                      setBatch('all');
+                      clearFieldError('course', 'college', 'batch');
+                    }}>
+                    {!courses.data?.some(({ id }) => id === course) && (
+                      <option value={course}>{item.subjectTitle || 'Current course'}</option>
+                    )}
+                    {courses.data?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                  <FieldError id='edit-course-error' message={fieldErrors.course} />
+                  {courses.isError && <QueryError error={courses.error} retry={() => void courses.refetch()} />}
+                </div>
+                <div className='flex min-w-0 flex-col gap-1.5'>
+                  <label htmlFor='edit-college' className='text-sm font-medium text-slate-700'>College</label>
+                  <select id='edit-college' value={collegeId} disabled={!audience.data?.length}
+                    aria-invalid={Boolean(fieldErrors.college)} aria-describedby='edit-college-error'
+                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    onChange={(event) => {
+                      setCollegeId(event.target.value);
+                      setBatch('all');
+                      clearFieldError('college', 'batch');
+                    }}>
+                    <option value='all'>All Colleges</option>
+                    {collegeId !== 'all' && !college && <option value={collegeId} disabled>{item.collegeName || 'Current college'}</option>}
+                    {audience.data?.filter(({ id }) => id !== 'all').map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+                  </select>
+                  <FieldError id='edit-college-error' message={fieldErrors.college} />
+                </div>
+                <div className='flex min-w-0 flex-col gap-1.5'>
+                  <label htmlFor='edit-batch' className='text-sm font-medium text-slate-700'>Batch</label>
+                  <select id='edit-batch' value={batch} disabled={!college}
+                    aria-invalid={Boolean(fieldErrors.batch)} aria-describedby='edit-batch-error'
+                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    onChange={(event) => {
+                      setBatch(event.target.value);
+                      clearFieldError('batch');
+                    }}>
+                    <option value='all'>All batches</option>
+                    {batch !== 'all' && !college?.batches.some(({ value }) => value === batch) && <option value={batch} disabled>{batch}</option>}
+                    {college?.batches.map(({ value }) => <option key={value} value={value}>{value}</option>)}
+                  </select>
+                  <FieldError id='edit-batch-error' message={fieldErrors.batch} />
+                </div>
+                {audience.isError && <QueryError error={audience.error} retry={() => void audience.refetch()} />}
+                <p aria-live='polite' className='rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700'>
+                  {audienceChanged
+                    ? audienceCount
+                      ? `${audienceCount} students on the roster after saving.`
+                      : 'Select an eligible audience to preview the updated roster.'
+                    : `${item.rosterCount} students on the current roster.`}
+                </p>
+              </div>
+            </fieldset>
             <div className='grid gap-1.5'>
               <label
                 htmlFor='edit-title'
@@ -1102,6 +1296,14 @@ function EditClassDialog({
               fieldErrors={fieldErrors}
               disabled={save.isPending}
             />
+            <ClassIntegrations item={item} />
+            {calendarDetailsChanged && (
+              <p role='status' className='rounded-lg bg-indigo-50 px-3 py-2 text-sm text-indigo-900'>
+                {item.calendarEventExists
+                  ? 'Saving will update the existing Calendar invitation and notify the facilitator.'
+                  : 'Saving will send a Calendar invitation once Google Meet is ready.'}
+              </p>
+            )}
             <div className='grid grid-cols-2 gap-3'>
               <div className='grid gap-1.5 content-start'>
                 <label
@@ -1327,7 +1529,8 @@ function ClassAttendance({
     queryFn: () => getClassDetails(item.id, page),
     refetchInterval: (query) => {
       const status = query.state.data?.data.status;
-      if (!status || pendingStatuses.includes(status)) return 4000;
+      if (!status || pendingStatuses.includes(status) ||
+          query.state.data?.data.calendarSyncStatus === 'pending') return 4000;
       return ['scheduled', 'active'].includes(status) ? 10000 : false;
     },
   });
@@ -1515,6 +1718,7 @@ function ClassAttendance({
         </div>
         <div className='pointer-events-none absolute -top-24 -right-24 h-64 w-64 rounded-full bg-indigo-500/20 blur-3xl' />
       </header>
+      <ClassIntegrations item={activeItem} />
 
       {joinError && (
         <div
@@ -1871,7 +2075,9 @@ export default function FacilitatorClasses() {
     queryFn: () => listClasses(filter, page),
     refetchInterval: (query) => {
       const items = query.state.data?.data ?? [];
-      return items.some((item) => pendingStatuses.includes(item.status))
+      return items.some((item) =>
+        pendingStatuses.includes(item.status) || item.calendarSyncStatus === 'pending'
+      )
         ? 4000
         : false;
     },
@@ -2157,6 +2363,13 @@ export default function FacilitatorClasses() {
                               <Users className='w-3.5 h-3.5 text-slate-400 shrink-0' />
                               <span>{item.rosterCount} students</span>
                             </span>
+                            {item.calendarSyncStatus === 'pending' && (
+                              <span>{item.calendarEventExists ? 'Updating Calendar invite' : 'Sending Calendar invite'}</span>
+                            )}
+                            {item.calendarSyncStatus === 'synced' && <span>Calendar invite up to date</span>}
+                            {item.calendarSyncStatus === 'failed' && (
+                              <span className='text-rose-700'>Calendar invitation failed</span>
+                            )}
                             <span className='inline-flex items-center gap-1.5'>
                               <Calendar className='w-3.5 h-3.5 text-slate-400 shrink-0' />
                               <span>{schedule.dateLabel}</span>
@@ -2265,7 +2478,7 @@ export default function FacilitatorClasses() {
                 setCreating(false);
                 setFilter('all');
                 setPage(1);
-                setNotice('Class created. Google Meet setup may take a moment.');
+                setNotice('Class saved. Check the class details for Meet and Calendar status.');
                 void client.invalidateQueries({
                   queryKey: ['facilitator-classes'],
                 });
@@ -2280,10 +2493,12 @@ export default function FacilitatorClasses() {
           key={editing.id}
           item={editing}
           close={() => setEditing(null)}
-          updated={() => {
+          updated={(updatedItem) => {
             const editedId = editing.id;
             setEditing(null);
-            setNotice('Class details updated.');
+            setNotice(updatedItem.calendarSyncStatus === 'pending'
+              ? 'Class details saved. The Calendar invitation is syncing.'
+              : 'Class details saved.');
             void client.invalidateQueries({ queryKey: ['facilitator-classes'] });
             void client.invalidateQueries({ queryKey: ['class-details', editedId] });
             void client.invalidateQueries({

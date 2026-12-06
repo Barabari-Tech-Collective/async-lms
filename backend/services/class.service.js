@@ -3,6 +3,7 @@ const pool = require('../config/pg');
 const { createMeetJob } = require('./meetJob.service');
 const { enqueueMeetJob } = require('./meetQueue.service');
 const { GoogleMeetService } = require('./googleMeet.service');
+const { queueCalendarSync } = require('./googleCalendar.service');
 
 let googleMeetService;
 function getMeetService() {
@@ -178,6 +179,76 @@ async function getEligibleStudents(client, subjectId, studentIds) {
   return result.rows;
 }
 
+const audienceQuery = `
+  SELECT DISTINCT u.id, c.id AS college_id, c.name AS college_name,
+         COALESCE(NULLIF(BTRIM(sp.expected_graduation_year::text), ''), sp.year::text) AS batch
+    FROM user_subjects us
+    JOIN users u ON u.id = us.user_id
+    JOIN roles r ON r.id = u.role_id AND r.role_key = 'STUDENT'
+    JOIN student_profiles sp ON sp.user_id = u.id
+    JOIN colleges c ON c.id = sp.college_id
+   WHERE us.subject_id = $1 AND u.deleted_at IS NULL
+     AND c.is_deleted = false AND c.deleted_at IS NULL
+     AND ($2::boolean OR EXISTS (
+       SELECT 1 FROM facilitator_colleges fc
+        WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
+     ))`;
+
+async function listClassAudience({ facilitatorId, isAdmin, subjectId }) {
+  requireUuid(subjectId, 'subjectId');
+  await verifySubjectAccess(pool, facilitatorId, subjectId, isAdmin);
+  const { rows } = await pool.query(
+    `SELECT college_id, college_name, batch, COUNT(DISTINCT id)::int AS count
+       FROM (${audienceQuery}) audience
+      GROUP BY GROUPING SETS ((college_id, college_name, batch), (batch))
+      ORDER BY college_name NULLS FIRST, college_id, batch DESC NULLS LAST`,
+    [subjectId, isAdmin, facilitatorId],
+  );
+  const colleges = new Map();
+  for (const row of rows) {
+    const id = row.college_id ?? 'all';
+    if (!colleges.has(id)) {
+      colleges.set(id, { id, name: row.college_name ?? 'All colleges', studentCount: 0, batches: [] });
+    }
+    const college = colleges.get(id);
+    college.studentCount += row.count;
+    if (row.batch !== null) college.batches.push({ value: row.batch, studentCount: row.count });
+  }
+  return [...colleges.values()];
+}
+
+async function resolveClassAudience(client, facilitatorId, isAdmin, input) {
+  const allColleges = input.collegeId === 'all';
+  const collegeId = allColleges ? null : input.collegeId;
+  if (!allColleges) requireUuid(collegeId, 'collegeId');
+  const batch = typeof input.batch === 'string' ? input.batch.trim() : '';
+  if (!batch || batch.length > 100) {
+    throw createHttpError(400, 'Select a valid batch.', 'batch');
+  }
+  if (!allColleges) {
+    const { rowCount } = await client.query(
+      `SELECT 1 FROM colleges c
+      WHERE c.id = $1 AND c.is_deleted = false AND c.deleted_at IS NULL
+        AND ($2::boolean OR EXISTS (
+          SELECT 1 FROM facilitator_colleges fc
+           WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
+        ))`,
+      [collegeId, isAdmin, facilitatorId],
+    );
+    if (!rowCount) throw createHttpError(403, 'You cannot schedule classes for this college.', 'collegeId');
+  }
+  const { rows } = await client.query(
+    `SELECT DISTINCT id FROM (${audienceQuery}) audience
+      WHERE ($4::uuid IS NULL OR college_id = $4)
+        AND ($5 = 'all' OR batch = $5)`,
+    [input.subjectId, isAdmin, facilitatorId, collegeId, batch],
+  );
+  if (!rows.length) {
+    throw createHttpError(400, 'No eligible students match this course, college, and batch.', 'batch');
+  }
+  return { students: rows, batch, collegeId, allColleges };
+}
+
 async function createClass({ facilitatorId, isAdmin, input }) {
   const startedAt = Date.now();
   requireUuid(input.subjectId, 'subjectId');
@@ -199,14 +270,20 @@ async function createClass({ facilitatorId, isAdmin, input }) {
   let transactionFinished = false;
   try {
     await client.query('BEGIN');
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      `class-create:${idempotencyKey}`,
+    ]);
     const existing = await client.query(
-      `SELECT id, status, title, grace_period_minutes, recording_auto_enabled, recording_status
+      `SELECT *
          FROM classes
         WHERE idempotency_key = $1
         FOR UPDATE`,
       [idempotencyKey],
     );
     if (existing.rowCount) {
+      if (existing.rows[0].facilitator_id !== facilitatorId) {
+        throw createHttpError(409, 'This scheduling request key is already in use.');
+      }
       let jobToEnqueue = null;
       if (existing.rows[0].status === 'creating') {
         jobToEnqueue = await createMeetJob({
@@ -227,13 +304,14 @@ async function createClass({ facilitatorId, isAdmin, input }) {
 
     const subject = await verifySubjectAccess(client, facilitatorId, input.subjectId, isAdmin);
     await assertUniqueClassTitle(client, input.subjectId, title);
-    const students = await getEligibleStudents(client, input.subjectId, input.studentIds);
+    const { students, batch, collegeId, allColleges } = await resolveClassAudience(client, facilitatorId, isAdmin, input);
     const classResult = await client.query(
       `INSERT INTO classes
          (subject_id, facilitator_id, title, scheduled_start_at,
           planned_end_at, attendance_threshold_percent, grace_period_minutes,
-          recording_auto_enabled, recording_status, idempotency_key)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+          recording_auto_enabled, recording_status, idempotency_key, target_college_id, target_batch,
+          target_all_colleges)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        RETURNING *`,
       [
         input.subjectId,
@@ -246,6 +324,9 @@ async function createClass({ facilitatorId, isAdmin, input }) {
         autoRecordingEnabled,
         autoRecordingEnabled ? 'scheduled' : 'not_enabled',
         idempotencyKey,
+        collegeId,
+        batch,
+        allColleges,
       ],
     );
     const classRow = classResult.rows[0];
@@ -329,8 +410,11 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       { requireFutureStart: input.scheduledStartAt !== undefined },
     );
     const nextTitle = input.title === undefined ? null : validateTitle(input.title);
-    if (nextTitle !== null) {
-      await assertUniqueClassTitle(client, row.subject_id, nextTitle, classId);
+    const subjectId = input.subjectId === undefined ? row.subject_id : input.subjectId;
+    requireUuid(subjectId, 'subjectId');
+    const subjectChanged = subjectId !== row.subject_id;
+    if (nextTitle !== null || subjectChanged) {
+      await assertUniqueClassTitle(client, subjectId, nextTitle ?? row.title, classId);
     }
     const threshold = validateThreshold(
       input.attendanceThresholdPercent,
@@ -346,43 +430,51 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
     const selectedIds = input.studentIds === undefined
       ? null
       : normalizeIds(input.studentIds);
+    const storedCollege = row.target_all_colleges ? 'all' : row.target_college_id;
+    const audienceChanged = subjectChanged ||
+      (input.collegeId !== undefined && input.collegeId !== storedCollege) ||
+      (input.batch !== undefined && input.batch !== row.target_batch);
+    if (selectedIds && (audienceChanged || row.target_batch)) {
+      throw createHttpError(400, 'Use the audience fields to update this roster.', 'studentIds');
+    }
     if (selectedIds && (!selectedIds.length || selectedIds.some((id) => !isUuid(id)))) {
       const error = new Error('studentIds must contain valid student UUIDs');
       error.status = 400;
       throw error;
     }
-    if (input.subjectId !== undefined && input.subjectId !== row.subject_id) {
-      const error = new Error('A class subject cannot be changed');
-      error.status = 400;
-      throw error;
+    let audience;
+    if (audienceChanged) {
+      await verifySubjectAccess(client, facilitatorId, subjectId, isAdmin);
+      audience = await resolveClassAudience(client, facilitatorId, isAdmin, {
+        subjectId,
+        collegeId: input.collegeId === undefined ? storedCollege : input.collegeId,
+        batch: input.batch === undefined ? row.target_batch : input.batch,
+      });
     }
-    if (selectedIds) {
-      const students = await getEligibleStudents(client, row.subject_id, selectedIds);
-      const existingRoster = await client.query(
-        `SELECT student_id FROM class_students
-          WHERE class_id = $1 AND roster_status = 'eligible'`,
-        [classId],
-      );
-      const next = new Set(selectedIds);
-      for (const existing of existingRoster.rows) {
-        if (!next.has(existing.student_id)) {
-          await client.query(
-            `UPDATE class_students
-                SET roster_status = 'removed', removed_at = NOW(), roster_reason = 'removed_by_facilitator'
-              WHERE class_id = $1 AND student_id = $2`,
-            [classId, existing.student_id],
-          );
-        }
-      }
+    if (audience || selectedIds) {
+      const students = audience?.students ?? await getEligibleStudents(client, subjectId, selectedIds);
       const studentIds = students.map((student) => student.id);
+      await client.query(
+        `WITH removed AS (
+           UPDATE class_students
+              SET roster_status = 'removed', removed_at = NOW(), roster_reason = 'removed_by_facilitator'
+            WHERE class_id = $1 AND roster_status = 'eligible' AND NOT (student_id = ANY($2::uuid[]))
+            RETURNING student_id
+         )
+         UPDATE class_access_tickets
+            SET state = 'rejected', rejection_reason = 'roster_removed'
+          WHERE class_id = $1 AND state = 'issued' AND student_id IN (SELECT student_id FROM removed)`,
+        [classId, studentIds],
+      );
       await client.query(
         `INSERT INTO class_students
            (class_id, student_id, source_subject_id, roster_status, removed_at)
          SELECT $1, student_id, $2, 'eligible', NULL
          FROM unnest($3::uuid[]) AS selected(student_id)
          ON CONFLICT (class_id, student_id)
-         DO UPDATE SET roster_status = 'eligible', removed_at = NULL, roster_reason = NULL`,
-        [classId, row.subject_id, studentIds],
+         DO UPDATE SET source_subject_id = EXCLUDED.source_subject_id,
+                       roster_status = 'eligible', removed_at = NULL, roster_reason = NULL`,
+        [classId, subjectId, studentIds],
       );
       await client.query(
         `INSERT INTO attendance (class_id, student_id)
@@ -395,6 +487,12 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
     if (autoRecordingEnabled !== Boolean(row.recording_auto_enabled) && row.meet_space_name) {
       await getMeetService().setAutoRecording({ name: row.meet_space_name }, autoRecordingEnabled);
     }
+    const calendarChanged = row.status === 'scheduled' && Boolean(row.meet_uri) && (
+      subjectChanged ||
+      (nextTitle !== null && nextTitle !== row.title) ||
+      start.getTime() !== new Date(row.scheduled_start_at).getTime() ||
+      end.getTime() !== new Date(row.planned_end_at).getTime()
+    );
     const updated = await client.query(
       `UPDATE classes
           SET title = COALESCE($2, title),
@@ -407,11 +505,19 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
                 WHEN $7 THEN CASE WHEN recording_status = 'not_enabled' THEN 'scheduled' ELSE recording_status END
                 ELSE 'not_enabled'
               END,
+              calendar_sync_revision = calendar_sync_revision + CASE WHEN $8 THEN 1 ELSE 0 END,
+              calendar_sync_status = CASE WHEN $8 THEN 'pending' ELSE calendar_sync_status END,
+              subject_id = $9,
+              target_college_id = CASE WHEN $10 THEN $11 ELSE target_college_id END,
+              target_batch = CASE WHEN $10 THEN $12 ELSE target_batch END,
+              target_all_colleges = CASE WHEN $10 THEN $13 ELSE target_all_colleges END,
               updated_at = NOW()
         WHERE id = $1
         RETURNING *`,
-      [classId, nextTitle, start, end, threshold, gracePeriodMinutes, autoRecordingEnabled],
+      [classId, nextTitle, start, end, threshold, gracePeriodMinutes, autoRecordingEnabled, calendarChanged,
+        subjectId, Boolean(audience), audience?.collegeId, audience?.batch, audience?.allColleges],
     );
+    if (calendarChanged) await queueCalendarSync(client, updated.rows[0]);
     await client.query('COMMIT');
     console.info(JSON.stringify({
       component: 'class-service',
@@ -480,6 +586,7 @@ module.exports = {
   ONE_MINUTE_MS,
   FACILITATOR_PRESTART_MINUTES,
   createClass,
+  listClassAudience,
   updateClass,
   validateTitle,
   validateSchedule,

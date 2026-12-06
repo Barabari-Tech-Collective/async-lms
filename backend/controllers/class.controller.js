@@ -5,6 +5,7 @@ const { enqueueMeetJob } = require('../services/meetQueue.service');
 const { createMeetJob } = require('../services/meetJob.service');
 const {
   createClass,
+  listClassAudience,
   updateClass,
   getJoinState,
   getFacilitatorJoinState,
@@ -62,6 +63,29 @@ function safeClass(row) {
   };
 }
 
+function classSchedulingDetails(row) {
+  return {
+    collegeId: row.target_all_colleges ? 'all' : (row.target_college_id ?? null),
+    collegeName: row.target_all_colleges ? 'All colleges' : (row.target_college_name ?? null),
+    batch: row.target_batch ?? null,
+    calendarSyncStatus: row.calendar_sync_status || 'not_started',
+    calendarEventExists: Boolean(row.google_calendar_event_id),
+  };
+}
+
+exports.audience = async (req, res) => {
+  try {
+    const data = await listClassAudience({
+      facilitatorId: req.user.id,
+      isAdmin: isAdmin(req),
+      subjectId: req.query.subjectId,
+    });
+    return res.json({ success: true, data });
+  } catch (error) {
+    return sendError(res, error);
+  }
+};
+
 // Keep the recordings tab focused on ended classes that either have a playable
 // clip or are still inside the post-class discovery window.
 const recordingsFilter = `AND c.status <> 'cancelled'
@@ -84,7 +108,7 @@ exports.create = async (req, res) => {
     });
     const response = {
       success: true,
-      data: safeClass(result.class),
+      data: { ...safeClass(result.class), ...classSchedulingDetails(result.class) },
       message: result.existing ? 'Existing class returned' : 'Class created and Meet setup queued',
     };
     console.info(JSON.stringify({
@@ -116,7 +140,7 @@ exports.update = async (req, res) => {
       stage: 'http_response',
       elapsedMilliseconds: Date.now() - startedAt,
     }));
-    return res.json({ success: true, data: safeClass(result) });
+    return res.json({ success: true, data: { ...safeClass(result), ...classSchedulingDetails(result) } });
   } catch (error) {
     return sendError(res, error);
   }
@@ -127,13 +151,14 @@ exports.getOne = async (req, res) => {
     if (!req.user) return res.status(401).json({ message: 'Authentication required' });
     requireUuid(req.params.id, 'classId');
     const result = await pool.query(
-      `SELECT c.*, s.name AS subject_title,
+      `SELECT c.*, s.name AS subject_title, college.name AS target_college_name,
               (SELECT COUNT(*)::int
                  FROM class_students cs
                 WHERE cs.class_id = c.id
                   AND cs.roster_status = 'eligible') AS roster_count
          FROM classes c
          JOIN subjects s ON s.id = c.subject_id
+         LEFT JOIN colleges college ON college.id = c.target_college_id
         WHERE c.id = $1`,
       [req.params.id],
     );
@@ -167,6 +192,7 @@ exports.getOne = async (req, res) => {
       data.autoRecordingEnabled = row.recording_auto_enabled;
     }
     if (req.user.role === 'admin' || req.user.role === 'facilitator') {
+      Object.assign(data, classSchedulingDetails(row));
       data.canJoin = ['scheduled', 'active'].includes(row.status) &&
         getFacilitatorJoinState(row) === 'joinable';
       if (row.status === 'ended') {
@@ -297,7 +323,7 @@ exports.listClasses = async (req, res) => {
     const offsetIndex = params.length + 2;
     params.push(limit, offset);
     const result = await pool.query(
-      `SELECT c.*, s.name AS subject_title,
+      `SELECT c.*, s.name AS subject_title, college.name AS target_college_name,
               (SELECT COUNT(*)::int
                  FROM class_students cs
                 WHERE cs.class_id = c.id
@@ -305,6 +331,7 @@ exports.listClasses = async (req, res) => {
               COUNT(*) OVER ()::int AS total_count
          FROM classes c
          JOIN subjects s ON s.id = c.subject_id
+         LEFT JOIN colleges college ON college.id = c.target_college_id
         WHERE true
           ${ownerClause}
           ${statusClause}
@@ -322,6 +349,7 @@ exports.listClasses = async (req, res) => {
         ...(req.user.role === 'facilitator' && {
           recordingStatus: row.recording_status, autoRecordingEnabled: row.recording_auto_enabled,
         }),
+        ...classSchedulingDetails(row),
         subjectTitle: row.subject_title,
         ...(statusFilter === 'upcoming' && {
           canJoin: ['scheduled', 'active'].includes(row.status) &&
@@ -458,9 +486,10 @@ exports.facilitatorAccess = async (req, res) => {
 async function findAccessTicket(ticketValue) {
   const hash = crypto.createHash('sha256').update(String(ticketValue || '')).digest('hex');
   const result = await pool.query(
-    `SELECT t.*, c.meet_uri, c.status AS class_status
+    `SELECT t.*, c.meet_uri, c.status AS class_status, cs.roster_status
        FROM class_access_tickets t
        JOIN classes c ON c.id = t.class_id
+       LEFT JOIN class_students cs ON cs.class_id = t.class_id AND cs.student_id = t.student_id
       WHERE t.ticket_hash = $1`,
     [hash],
   );
@@ -473,6 +502,7 @@ async function findAccessTicket(ticketValue) {
 function validateAccessTicket(ticket, classId) {
   if (String(ticket.class_id) !== String(classId) ||
       ticket.state !== 'issued' || new Date(ticket.expires_at) <= new Date() ||
+      ticket.roster_status !== 'eligible' ||
       !['scheduled', 'active'].includes(ticket.class_status)) {
     throw Object.assign(new Error('Access ticket is expired or no longer valid'), { status: 410 });
   }
@@ -517,18 +547,21 @@ exports.access = async (req, res) => {
 
 exports.consumeAccess = async (req, res) => {
   try {
+    requireUuid(req.params.id, 'classId');
     const hash = crypto.createHash('sha256').update(String(req.params.ticket || '')).digest('hex');
     const client = await pool.connect();
     let transactionFinished = false;
     try {
       await client.query('BEGIN');
+      await client.query('SELECT id FROM classes WHERE id = $1 FOR SHARE', [req.params.id]);
       const result = await client.query(
-        `SELECT t.*, c.meet_uri, c.status AS class_status
+        `SELECT t.*, c.meet_uri, c.status AS class_status, cs.roster_status
            FROM class_access_tickets t
            JOIN classes c ON c.id = t.class_id
-          WHERE t.ticket_hash = $1
-          FOR UPDATE`,
-        [hash],
+           LEFT JOIN class_students cs ON cs.class_id = t.class_id AND cs.student_id = t.student_id
+          WHERE t.ticket_hash = $1 AND t.class_id = $2
+          FOR UPDATE OF t`,
+        [hash, req.params.id],
       );
       if (!result.rowCount) throw Object.assign(new Error('Access ticket is invalid'), { status: 404 });
       const ticket = result.rows[0];

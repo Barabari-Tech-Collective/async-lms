@@ -48,8 +48,9 @@ async function getDueMeetJobs(limit = 50) {
   const result = await pool.query(
     `SELECT *
        FROM meet_jobs
-      WHERE state IN ('pending', 'retrying')
-        AND available_at <= NOW()
+      WHERE (state IN ('pending', 'retrying') AND available_at <= NOW())
+         OR (operation = 'sync_calendar_event' AND state = 'running'
+             AND started_at < NOW() - INTERVAL '5 minutes')
       ORDER BY available_at, id
       LIMIT $1`,
     [limit],
@@ -70,8 +71,9 @@ async function claimMeetJob(id) {
             started_at = NOW(),
             updated_at = NOW()
       WHERE id = $1
-        AND state IN ('pending', 'retrying')
-        AND available_at <= NOW()
+        AND ((state IN ('pending', 'retrying') AND available_at <= NOW())
+          OR (operation = 'sync_calendar_event' AND state = 'running'
+              AND started_at < NOW() - INTERVAL '5 minutes'))
       RETURNING *`,
     [id],
   );

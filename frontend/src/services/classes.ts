@@ -94,22 +94,26 @@ export async function listClassCourses() {
   return data.data;
 }
 
-export async function loadClassRoster(subjectId: string, signal: AbortSignal) {
-  const ids = new Set<string>();
-  for (let page = 1; ; page += 1) {
-    const { data } = await api.get<{ data: { studentId: string }[]; pagination: Pagination }>('/classes/students', {
-      params: { subjectId, page, limit: 100 },
-      signal,
-    });
-    data.data.forEach(({ studentId }) => ids.add(studentId));
-    if (page >= data.pagination.totalPages) return [...ids];
-  }
+type ClassCollege = {
+  id: string;
+  name: string;
+  studentCount: number;
+  batches: { value: string; studentCount: number }[];
+};
+
+export async function loadClassAudience(subjectId: string, signal: AbortSignal) {
+  const { data } = await api.get<{ data: ClassCollege[] }>('/classes/audience', {
+    params: { subjectId },
+    signal,
+  });
+  return data.data;
 }
 
 export async function createScheduledClass(input: {
   title: string;
   subjectId: string;
-  studentIds: string[];
+  collegeId: string;
+  batch: string;
   scheduledStartAt: string;
   plannedEndAt: string;
   attendanceThresholdPercent: number;
@@ -124,6 +128,9 @@ export async function updateScheduledClass(
   id: string,
   input: {
     title?: string;
+    subjectId?: string;
+    collegeId?: string;
+    batch?: string;
     scheduledStartAt?: string;
     plannedEndAt?: string;
     attendanceThresholdPercent?: number;
