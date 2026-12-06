@@ -47,6 +47,7 @@ function bounded(value, maxBytes = 16000) {
  * @param {string}  p.action      CREATE | UPDATE | DELETE | LOGIN | LOGIN_FAILED | ...
  * @param {string} [p.entityType] e.g. 'exercise', 'user'
  * @param {string} [p.entityId]
+ * @param {string} [p.path]      Override the URL when its query contains credentials
  * @param {object} [p.details]    Anything else worth keeping
  * @param {object} [p.before]     Prior state — the half that makes an UPDATE answerable
  * @param {object} [p.after]      New state
@@ -61,6 +62,7 @@ function logAction({
   before,
   after,
   actor,
+  path = req?.originalUrl ?? null,
 }) {
   const who = actor ?? req?.user ?? {};
   const entry = {
@@ -77,7 +79,7 @@ function logAction({
     entityType: entityType ?? null,
     entityId: entityId != null ? String(entityId) : null,
     method: req?.method ?? null,
-    path: req?.originalUrl ?? null,
+    path,
     statusCode: req?.res?.statusCode ?? null,
     details: bounded(details),
     before: bounded(before),

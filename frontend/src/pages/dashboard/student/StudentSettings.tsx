@@ -91,10 +91,28 @@ export default function StudentSettings() {
   const handleLinkMeetAccount = async () => {
     try {
       setLinkingMeetAccount(true);
-      const response = await apiClient.post<{ authorizationUrl: string }>(
+      const { data } = await apiClient.post<{ continuationUrl: string; linkTicket: string }>(
         '/me/google-identity/link',
       );
-      window.location.assign(response.data.authorizationUrl);
+      if (!data.continuationUrl || !data.linkTicket) {
+        throw new Error('Google account linking is not available');
+      }
+      // Set the nonce on a top-level backend response, where Lax cookies can be stored.
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = data.continuationUrl;
+      form.hidden = true;
+      const ticket = document.createElement('input');
+      ticket.type = 'hidden';
+      ticket.name = 'linkTicket';
+      ticket.value = data.linkTicket;
+      form.append(ticket);
+      document.body.append(form);
+      try {
+        form.submit();
+      } finally {
+        form.remove();
+      }
     } catch (err) {
       toast.error(getErrorMessage(err, 'Google account linking is not available'));
       setLinkingMeetAccount(false);

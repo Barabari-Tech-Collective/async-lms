@@ -11,6 +11,7 @@ const { logAction } = require('../utils/auditLogger');
 const { normalizeMeetUserId } = require('../utils/meetIdentity');
 
 const STATE_TTL_SECONDS = 10 * 60;
+const LINK_TICKET_TTL_SECONDS = 60;
 const STATE_NONCE_COOKIE = 'google_identity_state_nonce';
 const FRONTEND_URL = (
   process.env.FRONTEND_URL || 'http://localhost:5173'
@@ -34,18 +35,22 @@ function getStateNonceCookie(req) {
   }
 }
 
-function setStateNonceCookie(res, nonce) {
+function writeStateNonceCookie(res, nonce, maxAge) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${STATE_NONCE_COOKIE}=${encodeURIComponent(nonce)}; Max-Age=${STATE_TTL_SECONDS}; HttpOnly; Path=/api/v1/me/google-identity; SameSite=Lax${secure}`,
+    `${STATE_NONCE_COOKIE}=${encodeURIComponent(nonce)}; Max-Age=${maxAge}; HttpOnly; Path=/api/v1/me/google-identity; SameSite=Lax${secure}`,
   );
 }
 
 function clearStateNonceCookie(res) {
-  res.setHeader(
-    'Set-Cookie',
-    `${STATE_NONCE_COOKIE}=; Max-Age=0; HttpOnly; Path=/api/v1/me/google-identity; SameSite=Lax`,
+  writeStateNonceCookie(res, '', 0);
+}
+
+function redirectToSettings(res, result) {
+  return res.redirect(
+    303,
+    `${FRONTEND_URL}/dashboard/student/settings?meet_link=${encodeURIComponent(result)}`,
   );
 }
 
@@ -106,36 +111,77 @@ exports.startLink = async (req, res) => {
 
   try {
     const config = createGoogleIdentityConfig();
-    const client = createGoogleIdentityClient(config);
-    const verifier = createPkceVerifier();
-    const nonce = crypto.randomBytes(24).toString('hex');
-    const state = createState(student.id, verifier, nonce);
-    setStateNonceCookie(res, nonce);
+    const linkTicket = jwt.sign(
+      { sub: student.id, purpose: 'meet_identity_start' },
+      config.stateSecret,
+      { expiresIn: LINK_TICKET_TTL_SECONDS },
+    );
+    res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
-      authorizationUrl: client.generateAuthUrl({
-        access_type: 'online',
-        prompt: 'select_account',
-        scope: ['openid', 'email', 'profile'],
-        state,
-        code_challenge: createPkceChallenge(verifier),
-        code_challenge_method: 'S256',
-      }),
+      continuationUrl: new URL('continue', config.callbackUrl).href,
+      linkTicket,
     });
-  } catch (error) {
-    console.error('[google-identity] Failed to start linking:', error);
+  } catch {
+    console.error('[google-identity] Failed to start linking');
     return res.status(503).json({ message: 'Google account linking is not configured' });
   }
 };
 
+exports.continueLink = (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+
+  try {
+    // Accept the form only from the app, even if another origin has a valid ticket.
+    if (req.get('Origin') !== new URL(FRONTEND_URL).origin) {
+      return res.status(403).send('Invalid Google linking origin');
+    }
+    if (typeof req.body?.linkTicket !== 'string') {
+      return redirectToSettings(res, 'failed');
+    }
+
+    const config = createGoogleIdentityConfig();
+    const ticket = jwt.verify(req.body.linkTicket, config.stateSecret, {
+      algorithms: ['HS256'],
+    });
+    if (
+      ticket.purpose !== 'meet_identity_start' ||
+      typeof ticket.sub !== 'string' ||
+      !ticket.sub
+    ) {
+      return redirectToSettings(res, 'state_mismatch');
+    }
+
+    const client = createGoogleIdentityClient(config);
+    const verifier = createPkceVerifier();
+    const nonce = crypto.randomBytes(24).toString('hex');
+    const state = createState(ticket.sub, verifier, nonce);
+    const authorizationUrl = client.generateAuthUrl({
+      access_type: 'online',
+      prompt: 'select_account',
+      scope: ['openid', 'email', 'profile'],
+      state,
+      code_challenge: createPkceChallenge(verifier),
+      code_challenge_method: 'S256',
+    });
+
+    writeStateNonceCookie(res, nonce, STATE_TTL_SECONDS);
+    return res.redirect(303, authorizationUrl);
+  } catch (error) {
+    if (error instanceof jwt.JsonWebTokenError) {
+      return redirectToSettings(res, 'state_mismatch');
+    }
+    console.error('[google-identity] Failed to continue linking');
+    return redirectToSettings(res, 'failed');
+  }
+};
+
 exports.callback = async (req, res) => {
-  const frontendError = (reason) =>
-    res.redirect(
-      `${FRONTEND_URL}/dashboard/student/settings?meet_link=${encodeURIComponent(reason)}`,
-    );
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   const finishWithError = (reason) => {
     clearStateNonceCookie(res);
-    return frontendError(reason);
+    return redirectToSettings(res, reason);
   };
 
   if (req.query.error === 'access_denied') {
@@ -196,6 +242,7 @@ exports.callback = async (req, res) => {
     if (conflict.rowCount && conflict.rows[0].student_id !== statePayload.sub) {
       logAction({
         req,
+        path: req.baseUrl + req.path,
         action: 'GOOGLE_IDENTITY_CONFLICT',
         entityType: 'student_google_identity',
         entityId: statePayload.sub,
@@ -223,22 +270,20 @@ exports.callback = async (req, res) => {
 
     logAction({
       req,
+      path: req.baseUrl + req.path,
       action: 'GOOGLE_IDENTITY_LINKED',
       entityType: 'student_google_identity',
       entityId: statePayload.sub,
       details: { google_email: email, verification_method: 'google_identity_mapping' },
     });
     clearStateNonceCookie(res);
-    return res.redirect(`${FRONTEND_URL}/dashboard/student/settings?meet_link=success`);
+    return redirectToSettings(res, 'success');
   } catch (error) {
     clearStateNonceCookie(res);
-    if (
-      error instanceof jwt.TokenExpiredError ||
-      error instanceof jwt.JsonWebTokenError
-    ) {
-      return frontendError('state_mismatch');
+    if (error instanceof jwt.JsonWebTokenError) {
+      return redirectToSettings(res, 'state_mismatch');
     }
-    console.error('[google-identity] Callback failed:', error);
-    return frontendError('failed');
+    console.error('[google-identity] Callback failed');
+    return redirectToSettings(res, 'failed');
   }
 };
