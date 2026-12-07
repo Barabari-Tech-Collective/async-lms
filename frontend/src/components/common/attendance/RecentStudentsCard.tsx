@@ -1,4 +1,3 @@
-import React from 'react';
 import { Activity } from 'lucide-react';
 import type { RecentStudent } from '@/services/attendance';
 import { formatToDDMMYYYY } from '@/utils/dateFormat';
