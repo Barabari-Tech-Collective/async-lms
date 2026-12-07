@@ -110,6 +110,19 @@ it('Renders genuine selectable text PDF, preserves links, disables page JS, and 
   }
 });
 
+it('Renders genuine selectable text even when external Google Fonts are blocked (offline fallback)', async () => {
+  const svc = createResumePdfService({ allowExternalFonts: false, idleTimeoutMs: 60000 });
+  try {
+    const html = buildSampleHtml('OFFLINE_FONT_FALLBACK');
+    const pdfBuf = await svc.renderHtmlToPdf(html);
+    const parsed = await pdfParse(pdfBuf);
+    assert.ok(parsed.text.includes('OFFLINE_FONT_FALLBACK'), 'Expected fallback font text when Google Fonts blocked');
+    assert.ok(parsed.text.includes('Full Stack Developer | Node.js, React, PostgreSQL'));
+  } finally {
+    await svc.closeBrowser();
+  }
+});
+
 it('FIFO queue runs jobs sequentially with concurrency=1, reuses one Chromium PID, and rejects overflow with 503', async () => {
   const svc = createResumePdfService({ maxQueueDepth: 2, idleTimeoutMs: 60000 });
   try {
