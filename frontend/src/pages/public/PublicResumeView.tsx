@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router';
 import {
   Download,
@@ -15,6 +15,7 @@ import {
 import apiClient from '@/services/api';
 import { toast } from 'react-hot-toast';
 import { TemplateRenderer } from '../dashboard/student/resume/templates/TemplateRenderer';
+import { downloadServerResumePdf, extractPdfErrorMessage } from '../dashboard/student/resume/exportResumePdf';
 import type { ResumeDocument as ResumeDocType } from '../dashboard/student/resume/types';
 
 interface PublicResumeData {
@@ -37,8 +38,6 @@ export default function PublicResumeView() {
   const [resumeData, setResumeData] = useState<PublicResumeData | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [copied, setCopied] = useState(false);
-
-  const printAreaRef = useRef<HTMLDivElement>(null);
 
   // Fetch Public Resume from backend without auth
   useEffect(() => {
@@ -87,68 +86,14 @@ export default function PublicResumeView() {
     }
   }, [resumeData]);
 
-  // Download PDF Handler using html2pdf
+  // Download ATS-friendly vector PDF generated server-side
   const handleDownloadPDF = useCallback(async () => {
-    const el = printAreaRef.current;
-    if (!el || downloading || !resumeData) return;
+    if (!id || downloading || !resumeData) return;
 
     setDownloading(true);
     const toastId = toast.loading('Generating verified PDF document...');
 
     try {
-      const exportStyle = document.createElement('style');
-      exportStyle.id = 'resume-export-style';
-      exportStyle.textContent = `
-        .html2pdf__container [data-resume-print-root] {
-          transform: none !important;
-          transform-origin: initial !important;
-          margin: 0 auto !important;
-          width: 100% !important;
-          max-width: 100% !important;
-          box-shadow: none !important;
-          border: none !important;
-          border-radius: 0 !important;
-          overflow: visible !important;
-        }
-        .exporting-pdf .print\\:hidden,
-        .exporting-pdf button {
-          display: none !important;
-        }
-        .exporting-pdf img {
-          display: inline-block !important;
-        }
-        .exporting-pdf [data-section-heading] {
-          border-bottom: none !important;
-          padding-bottom: 0px !important;
-          margin-bottom: 6px !important;
-        }
-        .exporting-pdf [data-heading-line] {
-          display: block !important;
-          width: 100% !important;
-          height: 1px !important;
-          background-color: #000000 !important;
-          border: none !important;
-          margin-top: 0px !important;
-          margin-bottom: 5px !important;
-          padding: 0 !important;
-        }
-        /* Fix html2canvas SVG icon vertical misalignment in inline links/flex containers */
-        .html2pdf__container .exporting-pdf a svg,
-        .html2pdf__container .exporting-pdf .inline-flex > svg,
-        .html2pdf__container .exporting-pdf [data-contact-links] svg {
-          display: inline-block !important;
-          vertical-align: middle !important;
-          position: relative !important;
-          top: 4px !important;
-          margin-top: 0 !important;
-        }
-      `;
-      document.head.appendChild(exportStyle);
-      el.classList.add('exporting-pdf');
-
-      const html2pdfModule = await import('html2pdf.js');
-      const html2pdf = html2pdfModule.default || html2pdfModule;
-
       const safeName = (
         resumeData.document.personalInfo?.fullName ||
         resumeData.author_name ||
@@ -156,138 +101,19 @@ export default function PublicResumeView() {
       )
         .replace(/[^a-zA-Z0-9_-]/g, '_')
         .replace(/_+/g, '_');
-      const filename = `${safeName}_Resume.pdf`;
-
-      const opt = {
-        margin: 0,
-        filename: filename,
-        image: { type: 'jpeg' as const, quality: 0.98 },
-        html2canvas: {
-          scale: 2,
-          useCORS: true,
-          logging: false,
-          scrollY: 0,
-          scrollX: 0,
-          backgroundColor: '#ffffff',
-          windowWidth: 800,
-          onclone: (clonedDoc: Document) => {
-            const printRoot = (
-              clonedDoc.querySelector('.html2pdf__container [data-resume-print-root]') ||
-              clonedDoc.querySelector('[data-resume-print-root]')
-            ) as HTMLElement;
-            if (printRoot) {
-              printRoot.style.transform = 'none';
-              printRoot.style.transformOrigin = 'initial';
-              printRoot.style.margin = '0 auto';
-              printRoot.style.width = '100%';
-              printRoot.style.maxWidth = '100%';
-              printRoot.style.boxShadow = 'none';
-              printRoot.style.border = 'none';
-              printRoot.style.borderRadius = '0';
-              printRoot.style.overflow = 'visible';
-            }
-            clonedDoc.querySelectorAll('img').forEach((img) => {
-              (img as HTMLElement).style.display = 'inline-block';
-            });
-            if (document.fonts) {
-              document.fonts.forEach((font) => {
-                try {
-                  clonedDoc.fonts.add(font);
-                } catch {
-                  // ignore
-                }
-              });
-            }
-            clonedDoc.querySelectorAll('[data-section-heading]').forEach((el) => {
-              const htmlEl = el as HTMLElement;
-              htmlEl.style.borderBottom = 'none';
-              htmlEl.style.paddingBottom = '0px';
-              htmlEl.style.marginBottom = '6px';
-            });
-            clonedDoc.querySelectorAll('[data-heading-line]').forEach((el) => {
-              const htmlEl = el as HTMLElement;
-              htmlEl.style.display = 'block';
-              htmlEl.style.width = '100%';
-              htmlEl.style.height = '1px';
-              htmlEl.style.backgroundColor = '#000000';
-              htmlEl.style.border = 'none';
-              htmlEl.style.marginTop = '0px';
-              htmlEl.style.marginBottom = '5px';
-              htmlEl.style.padding = '0px';
-            });
-            const canvas = clonedDoc.createElement('canvas');
-            const ctx = canvas.getContext('2d');
-            const convertColor = (colorStr: string): string => {
-              if (ctx) {
-                try {
-                  ctx.fillStyle = '#111827';
-                  ctx.fillStyle = colorStr;
-                  if (!ctx.fillStyle.startsWith('oklch') && !ctx.fillStyle.startsWith('oklab')) {
-                    return ctx.fillStyle;
-                  }
-                } catch {
-                  // fallback
-                }
-              }
-              const lMatch = colorStr.match(/oklch\(\s*([\d.]+)/);
-              if (lMatch) {
-                const L = parseFloat(lMatch[1]);
-                if (L < 0.25) return '#0f172a';
-                if (L < 0.45) return '#1e293b';
-                if (L < 0.65) return '#475569';
-                if (L < 0.85) return '#cbd5e1';
-                return '#f8fafc';
-              }
-              return '#1e293b';
-            };
-
-            // Fix html2canvas flexbox cross-axis SVG baseline misalignment for icons in links & contact rows
-            clonedDoc.querySelectorAll('svg').forEach((svgEl) => {
-              const parent = svgEl.parentElement;
-              if (
-                parent &&
-                (parent.tagName === 'A' ||
-                  parent.classList.contains('inline-flex') ||
-                  parent.closest('[data-contact-links]') ||
-                  parent.closest('a'))
-              ) {
-                svgEl.style.display = 'inline-block';
-                svgEl.style.verticalAlign = 'middle';
-                svgEl.style.position = 'relative';
-                svgEl.style.top = '4px';
-                svgEl.style.marginTop = '0px';
-              }
-            });
-
-            clonedDoc.querySelectorAll('style').forEach((styleEl) => {
-              if (styleEl.textContent) {
-                styleEl.textContent = styleEl.textContent
-                  .replace(/oklch\([^)]+\)/g, (match) => convertColor(match))
-                  .replace(/oklab\([^)]+\)/g, (match) => convertColor(match))
-                  .replace(/color-mix\([^)]+\)/g, '#1e293b');
-              }
-            });
-          },
-        },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' as const },
-        pagebreak: {
-          mode: ['avoid-all', 'css', 'legacy'],
-          avoid: ['.page-break-inside-avoid', 'h1', 'h2', 'header', 'li', 'section'],
-        },
-      };
-
-      await html2pdf().set(opt).from(el).save();
+      const filename = await downloadServerResumePdf(apiClient, {
+        endpoint: `/assistant/public/resume/${id}/export/pdf`,
+        fallbackFilename: `${safeName || 'Candidate'}_Resume.pdf`,
+      });
       toast.success(`Downloaded ${filename}!`, { id: toastId });
-    } catch (err) {
-      console.warn('PDF download fallback to print:', err);
-      toast.dismiss(toastId);
-      window.print();
+    } catch (err: unknown) {
+      console.error('PDF download error:', err);
+      const errMsg = await extractPdfErrorMessage(err);
+      toast.error(`Download failed: ${errMsg}`, { id: toastId });
     } finally {
-      el.classList.remove('exporting-pdf');
-      document.getElementById('resume-export-style')?.remove();
       setDownloading(false);
     }
-  }, [downloading, resumeData]);
+  }, [downloading, id, resumeData]);
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -475,7 +301,6 @@ export default function PublicResumeView() {
       {/* ── RESUME CANVAS (A4 Format) ────────────────────────────────────────── */}
       <main className='max-w-[840px] mx-auto px-2 sm:px-4 mt-4 select-text'>
         <div
-          ref={printAreaRef}
           data-resume-print-root
           className='bg-white rounded-md shadow-md border border-slate-200/80 overflow-hidden print:shadow-none print:border-none'
         >
