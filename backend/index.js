@@ -44,7 +44,7 @@ const { logAction } = require('./utils/auditLogger');
 const app = express();
 app.set('trust proxy', 1);
 app.use(compression());
-app.use(cors());
+app.use(cors({ exposedHeaders: ['Content-Disposition'] }));
 // app.use(morgan('combined'));
 
 // ── Secure Worker Proxy (Orchestrator -> Workers) ───────────────────────────

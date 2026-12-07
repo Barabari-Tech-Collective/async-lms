@@ -2,6 +2,9 @@ const jwt = require('jsonwebtoken');
 const OpenAI = require('openai');
 const pool = require('../config/pg');
 const { filterLmsDataForTrack } = require('../utils/resumeDomainMatcher');
+const { renderHtmlToPdf } = require('../services/resumePdfService');
+const { renderResumeHtml, normalizeResumeDocument } = require('../templates/resume/renderResumeHtml');
+const { sanitizeUrl: sanitizeResumeUrl, sanitizeImageUrl: sanitizeResumeImageUrl } = require('../templates/resume/resumeHtmlHelpers');
 
 const openai = new OpenAI({ 
   apiKey: process.env.OPENAI_API_KEY || process.env.CHATGPT_API_KEY,
@@ -485,20 +488,60 @@ exports.getAllResumes = async (req, res) => {
 };
 
 // ── GET /api/assistant/resume/:id (Get Specific Resume) ───────────────────────
-// -- GET /api/assistant/public/resume/:id (Public Resume View for Recruiters) --
-exports.getPublicResumeById = async (req, res) => {
-  const { id } = req.params;
+function sanitizePdfFilename(rawName, fallback = 'Resume') {
+  const cleaned = String(rawName || '')
+    .trim()
+    .replace(/[\r\n"\\/:*?<>|]+/g, '')
+    .replace(/[^a-zA-Z0-9._ -]+/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '')
+    .slice(0, 80);
+  return `${cleaned || fallback}.pdf`;
+}
+
+function buildPublicSanitizedDocument(rawDoc, authorName, isPublic) {
+  const normalized = normalizeResumeDocument(rawDoc, authorName || '');
+  const pi = normalized.personalInfo;
+  return {
+    category: normalized.category,
+    targetRole: normalized.targetRole,
+    templateId: normalized.templateId,
+    ...(normalized.sectionOrder ? { sectionOrder: normalized.sectionOrder } : {}),
+    personalInfo: {
+      ...pi,
+      avatarUrl: sanitizeResumeImageUrl(pi.avatarUrl) || sanitizeResumeUrl(pi.avatarUrl, 'web'),
+      links: pi.links
+        .map((l) => ({ label: l.label, url: sanitizeResumeUrl(l.url, 'web') }))
+        .filter((l) => Boolean(l.url)),
+    },
+    summary: normalized.summary,
+    skills: normalized.skills,
+    projects: normalized.projects.map((p) => ({
+      ...p,
+      repositoryUrl: sanitizeResumeUrl(p.repositoryUrl, 'web') || undefined,
+      liveDemoUrl: sanitizeResumeUrl(p.liveDemoUrl, 'web') || undefined,
+    })),
+    experience: normalized.experience,
+    education: normalized.education,
+    events: normalized.events.map((e) => ({
+      ...e,
+      credentialUrl: sanitizeResumeUrl(e.credentialUrl, 'web') || undefined,
+    })),
+    certifications: normalized.certifications.map((c) => ({
+      ...c,
+      credentialUrl: sanitizeResumeUrl(c.credentialUrl, 'web') || undefined,
+    })),
+    is_public: isPublic,
+  };
+}
+
+async function fetchAuthorizedPublicResume(id, authHeader) {
   if (!isValidUuid(id)) {
-    return res.status(404).json({ success: false, message: 'Resume not found or has been made private.' });
+    return { status: 404, message: 'Resume not found or has been made private.' };
   }
 
-  // Set anti-indexing and private caching headers to protect student data from web crawlers
-  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
-  res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
-
-  // Optional author identity extraction: allows the student to preview their own private draft
   let requestingUserId = null;
-  const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     try {
       const decoded = jwt.verify(authHeader.split(' ')[1], process.env.JWT_SECRET);
@@ -506,49 +549,75 @@ exports.getPublicResumeById = async (req, res) => {
     } catch {}
   }
 
+  const result = await pool.query(
+    `SELECT sr.id, sr.user_id, sr.title, sr.schema_version, sr.version, sr.document, sr.updated_at,
+            u.full_name as author_name
+     FROM public.student_resumes sr
+     LEFT JOIN public.users u ON u.id = sr.user_id
+     WHERE sr.id = $1 AND sr.deleted_at IS NULL
+     LIMIT 1`,
+    [id]
+  );
+
+  if (result.rows.length === 0) {
+    return { status: 404, message: 'Resume not found or has been made private.' };
+  }
+
+  const row = result.rows[0];
+  const isPublic = Boolean(row.document && (row.document.is_public === true || row.document.is_public === 'true'));
+  const isAuthor = Boolean(requestingUserId && String(requestingUserId) === String(row.user_id));
+
+  if (!isPublic && !isAuthor) {
+    return { status: 404, message: 'Resume not found or has been made private.' };
+  }
+
+  return {
+    status: 200,
+    row,
+    isPublic,
+    isAuthor,
+    sanitizedDocument: buildPublicSanitizedDocument(row.document, row.author_name, isPublic),
+  };
+}
+
+async function sendResumePdfResponse(res, rawDoc, fallbackName, titleForFilename) {
+  const doc = normalizeResumeDocument(rawDoc, fallbackName || '');
+  const html = renderResumeHtml(doc, { fallbackName: fallbackName || '' });
+  const pdfBuffer = await renderHtmlToPdf(html);
+  const filename = sanitizePdfFilename(doc.personalInfo.fullName || titleForFilename, 'Resume');
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Content-Length', String(pdfBuffer.length));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.status(200).send(pdfBuffer);
+}
+
+function handlePdfExportError(res, err) {
+  if (err && err.statusCode === 503) {
+    res.setHeader('Retry-After', '5');
+    return res.status(503).json({ success: false, message: err.message });
+  }
+  if (err && (err.statusCode === 504 || err.statusCode === 400 || err.statusCode === 413)) {
+    return res.status(err.statusCode).json({ success: false, message: err.message });
+  }
+  console.error('EXPORT RESUME PDF ERROR:', err);
+  return res.status(500).json({ success: false, message: 'Failed to generate resume PDF.' });
+}
+
+// -- GET /api/assistant/public/resume/:id (Public Resume View for Recruiters) --
+exports.getPublicResumeById = async (req, res) => {
+  // Set anti-indexing and private caching headers to protect student data from web crawlers
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+
   try {
-    const result = await pool.query(
-      `SELECT sr.id, sr.user_id, sr.title, sr.schema_version, sr.version, sr.document, sr.updated_at,
-              u.full_name as author_name
-       FROM public.student_resumes sr
-       LEFT JOIN public.users u ON u.id = sr.user_id
-       WHERE sr.id = $1 AND sr.deleted_at IS NULL
-       LIMIT 1`,
-      [id]
-    );
-    if (result.rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Resume not found or has been made private.' });
+    const access = await fetchAuthorizedPublicResume(req.params.id, req.headers.authorization);
+    if (access.status !== 200) {
+      return res.status(access.status).json({ success: false, message: access.message });
     }
 
-    const row = result.rows[0];
-    const isPublic = Boolean(row.document && (row.document.is_public === true || row.document.is_public === 'true'));
-    const isAuthor = requestingUserId && String(requestingUserId) === String(row.user_id);
-
-    // If private and requester is not the authenticated owner, reject access
-    if (!isPublic && !isAuthor) {
-      return res.status(404).json({ success: false, message: 'Resume not found or has been made private.' });
-    }
-
-    // Sanitize document output: whitelist recruiter-visible sections while avoiding leaking internal metadata
-    const doc = row.document || {};
-    const sanitizedDocument = {
-      fullName: doc.fullName || row.author_name,
-      headline: doc.headline,
-      email: doc.email,
-      phone: doc.phone,
-      location: doc.location,
-      summary: doc.summary,
-      skills: doc.skills || [],
-      experience: doc.experience || [],
-      education: doc.education || [],
-      projects: doc.projects || [],
-      certifications: doc.certifications || [],
-      links: doc.links || [],
-      theme: doc.theme,
-      template: doc.template,
-      is_public: isPublic,
-    };
-
+    const { row, isPublic, isAuthor, sanitizedDocument } = access;
     return res.json({
       success: true,
       data: {
@@ -565,6 +634,53 @@ exports.getPublicResumeById = async (req, res) => {
   } catch (err) {
     console.error('GET PUBLIC RESUME ERROR:', err);
     return res.status(500).json({ success: false, message: 'Failed to retrieve public resume.' });
+  }
+};
+
+// -- POST /api/v1/assistant/public/resume/:id/export/pdf --
+exports.exportPublicResumePdf = async (req, res) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+
+  try {
+    const access = await fetchAuthorizedPublicResume(req.params.id, req.headers.authorization);
+    if (access.status !== 200) {
+      return res.status(access.status).json({ success: false, message: access.message });
+    }
+
+    return await sendResumePdfResponse(res, access.sanitizedDocument, access.row.author_name, access.row.title);
+  } catch (err) {
+    return handlePdfExportError(res, err);
+  }
+};
+
+// -- POST /api/v1/assistant/resume/:id/export/pdf --
+exports.exportResumePdf = async (req, res) => {
+  const userId = req.user.id;
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(404).json({ success: false, message: 'Resume not found.' });
+  }
+
+  res.setHeader('Cache-Control', 'private, no-cache, no-store, must-revalidate');
+
+  try {
+    const result = await pool.query(
+      `SELECT sr.id, sr.title, sr.document, u.full_name as author_name
+       FROM public.student_resumes sr
+       LEFT JOIN public.users u ON u.id = sr.user_id
+       WHERE sr.id = $1 AND sr.user_id = $2 AND sr.deleted_at IS NULL
+       LIMIT 1`,
+      [id, userId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Resume not found.' });
+    }
+
+    const row = result.rows[0];
+    return await sendResumePdfResponse(res, row.document, row.author_name, row.title);
+  } catch (err) {
+    return handlePdfExportError(res, err);
   }
 };
 

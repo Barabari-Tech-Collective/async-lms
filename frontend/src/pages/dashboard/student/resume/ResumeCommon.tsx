@@ -36,10 +36,12 @@ export interface OrganizationLogoBadgeProps {
   className?: string;
 }
 
-export function OrganizationLogoBadge({
-  variant = 'mercury',
-  className = '',
-}: OrganizationLogoBadgeProps) {
+export function OrganizationLogoBadge(props: OrganizationLogoBadgeProps) {
+  void props;
+  // Hidden per request: Barabari logo/text badge commented out across all templates for now.
+  return null;
+  /*
+  const { variant = 'mercury', className = '' } = props;
   if (variant === 'sidebar-dark') {
     return (
       <div className={`flex items-center gap-2.5 pb-3 border-b border-white/10 ${className}`}>
@@ -215,6 +217,7 @@ export function OrganizationLogoBadge({
       </div>
     </div>
   );
+  */
 }
 
 // ── Verification Badge ────────────────────────────────────────────────────────

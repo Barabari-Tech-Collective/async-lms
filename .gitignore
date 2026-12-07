@@ -40,3 +40,9 @@ EXCEL_EVALUATION_AUDIT_REPORT.md
 backend/scripts/
 otp_log.txt
 backend/otp_log.txt
+
+# Docs, markdown, text, and PDF documents
+docs/
+*.md
+*.txt
+*.pdf
