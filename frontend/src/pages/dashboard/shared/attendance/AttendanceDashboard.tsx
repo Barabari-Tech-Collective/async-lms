@@ -6,6 +6,7 @@ import AttendanceTrendsChart from '@/components/common/attendance/AttendanceTren
 import AttendanceCalendarWidget from '@/components/common/attendance/AttendanceCalendarWidget';
 import TopStudentsCard from '@/components/common/attendance/TopStudentsCard';
 import UpcomingEventsCard from '@/components/common/attendance/UpcomingEventsCard';
+import RecentStudentsCard from '@/components/common/attendance/RecentStudentsCard';
 import {
   getAttendanceOverview,
   getAttendanceTrends,
@@ -26,6 +27,7 @@ function AttendanceLoadError({ label, retry }: { label: string; retry: () => voi
 export const AttendanceDashboard: React.FC = () => {
   const [timeRange, setTimeRange] = useState<string>('30d');
   const [selectedBatch, setSelectedBatch] = useState<string>('all');
+  const [selectedCollege, setSelectedCollege] = useState<string>('all');
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
 
@@ -50,8 +52,8 @@ export const AttendanceDashboard: React.FC = () => {
     isError: isTrendsError,
     refetch: refetchTrends,
   } = useQuery({
-    queryKey: ['attendance-trends', timeRange, selectedBatch, selectedDate, selectedSubject],
-    queryFn: () => getAttendanceTrends(timeRange, selectedBatch, selectedDate, selectedSubject),
+    queryKey: ['attendance-trends', timeRange, selectedBatch, selectedCollege, selectedDate, selectedSubject],
+    queryFn: () => getAttendanceTrends(timeRange, selectedBatch, selectedDate, selectedSubject, selectedCollege),
     staleTime: 60 * 1000,
   });
 
@@ -81,9 +83,14 @@ export const AttendanceDashboard: React.FC = () => {
   };
 
   const stats = overviewData?.stats || defaultStats;
-  const batches = overviewData?.batches || [];
+  const allBatches = overviewData?.batches || [];
+  const colleges = overviewData?.colleges || [];
+  const batches = selectedCollege === 'all'
+    ? allBatches
+    : allBatches.filter((batch) => batch.collegeId === selectedCollege);
   const subjects = overviewData?.subjects || [];
   const topStudents = overviewData?.topStudents || [];
+  const recentStudents = overviewData?.recentStudents || [];
   const events = upcomingClasses || [];
   const isOverviewLoading = isOverviewPending || (isOverviewFetching && !overviewData);
   const isTrendsLoading = isTrendsPending || (isTrendsFetching && !trendsResponse);
@@ -105,63 +112,65 @@ export const AttendanceDashboard: React.FC = () => {
             )}
           </div>
 
-          {/* Right Area (approx 72% of desktop width) */}
-          <div className="lg:col-span-9 xl:col-span-9 flex flex-col gap-6">
-            {/* Top Row: Attendance Trends Graph + Calendar (aligned horizontally from top) */}
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-              {/* Trends Chart (approx 68% of row) */}
-              <div className="xl:col-span-8 w-full">
-                <AttendanceTrendsChart
-                  data={trendsResponse?.data || []}
-                  batches={batches}
-                  subjects={subjects}
-                  timeRange={timeRange}
-                  selectedBatch={selectedBatch}
-                  selectedSubject={selectedSubject}
-                  onTimeRangeChange={setTimeRange}
-                  onBatchChange={setSelectedBatch}
-                  onSubjectChange={setSelectedSubject}
-                  isLoading={isTrendsLoading}
-                  selectedDate={selectedDate}
-                  onClearDateSelection={() => setSelectedDate(null)}
-                  errorAction={isTrendsError ? (
-                    <AttendanceLoadError label="attendance trends" retry={() => void refetchTrends()} />
-                  ) : undefined}
-                />
-              </div>
+          <div className="lg:col-span-9 grid grid-cols-1 gap-6 items-start xl:grid-cols-12 xl:grid-rows-[auto_1fr]">
+            <div className="xl:col-span-8 min-w-0">
+              <AttendanceTrendsChart
+                data={trendsResponse?.data || []}
+                batches={batches}
+                colleges={colleges}
+                subjects={subjects}
+                timeRange={timeRange}
+                selectedBatch={selectedBatch}
+                selectedCollege={selectedCollege}
+                selectedSubject={selectedSubject}
+                onTimeRangeChange={setTimeRange}
+                onBatchChange={setSelectedBatch}
+                onCollegeChange={(college) => {
+                  setSelectedCollege(college);
+                  setSelectedBatch('all');
+                }}
+                onSubjectChange={setSelectedSubject}
+                isLoading={isTrendsLoading}
+                selectedDate={selectedDate}
+                onClearDateSelection={() => setSelectedDate(null)}
+                errorAction={isTrendsError ? (
+                  <AttendanceLoadError label="attendance trends" retry={() => void refetchTrends()} />
+                ) : undefined}
+                rangeStart={trendsResponse?.rangeStart}
+                rangeEnd={trendsResponse?.rangeEnd}
+              />
+            </div>
 
-              {/* Monthly Calendar Widget (approx 32% of row, top-aligned with graph) */}
-              <div className="xl:col-span-4 w-full flex items-start justify-center xl:justify-start">
-                <AttendanceCalendarWidget
-                  selectedDate={selectedDate}
-                  onSelectDate={(date) => setSelectedDate(date)}
-                />
+            <div className="xl:col-span-4 xl:row-span-2 flex min-w-0 flex-col items-center gap-6 xl:items-start">
+              <AttendanceCalendarWidget
+                selectedDate={selectedDate}
+                onSelectDate={(date) => setSelectedDate(date)}
+              />
+              <div className="w-full max-w-[316px]">
+                {isOverviewError ? (
+                  <AttendanceLoadError label="recently added students" retry={() => void refetchOverview()} />
+                ) : (
+                  <RecentStudentsCard students={recentStudents} isLoading={isOverviewLoading} />
+                )}
               </div>
             </div>
 
-            {/* Bottom Row: Top Students + Upcoming Events (under chart) + Gap under Calendar */}
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-stretch">
-              {/* Top Students + Upcoming Events taking xl:col-span-8 under the chart */}
-              <div className="xl:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-                <div className="w-full h-full min-h-[360px] flex flex-col">
-                  {isOverviewError ? (
-                    <AttendanceLoadError label="top students" retry={() => void refetchOverview()} />
-                  ) : (
-                    <TopStudentsCard students={topStudents} isLoading={isOverviewLoading} />
-                  )}
-                </div>
-
-                <div className="w-full h-full min-h-[360px] flex flex-col">
-                  {isUpcomingError ? (
-                    <AttendanceLoadError label="upcoming events" retry={() => void refetchUpcoming()} />
-                  ) : (
-                    <UpcomingEventsCard events={events} isLoading={isUpcomingLoading} />
-                  )}
-                </div>
+            <div className="xl:col-span-8 grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch min-w-0">
+              <div className="w-full h-full min-h-[360px] flex flex-col">
+                {isOverviewError ? (
+                  <AttendanceLoadError label="top students" retry={() => void refetchOverview()} />
+                ) : (
+                  <TopStudentsCard students={topStudents} isLoading={isOverviewLoading} />
+                )}
               </div>
 
-              {/* Reserved Empty Gap (xl:col-span-4) under the Calendar widget as per Figma PNG */}
-              <div className="hidden xl:block xl:col-span-4" aria-hidden="true" />
+              <div className="w-full h-full min-h-[360px] flex flex-col">
+                {isUpcomingError ? (
+                  <AttendanceLoadError label="upcoming events" retry={() => void refetchUpcoming()} />
+                ) : (
+                  <UpcomingEventsCard events={events} isLoading={isUpcomingLoading} />
+                )}
+              </div>
             </div>
           </div>
         </div>

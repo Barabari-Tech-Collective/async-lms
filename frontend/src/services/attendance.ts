@@ -27,6 +27,19 @@ export interface TopStudent {
 export interface BatchOption {
   id: string;
   name: string;
+  collegeId: string;
+}
+
+export interface CollegeOption {
+  id: string;
+  name: string;
+}
+
+export interface RecentStudent {
+  id: string;
+  fullName: string;
+  email: string;
+  createdAt: string;
 }
 
 export interface SubjectOption {
@@ -37,7 +50,9 @@ export interface SubjectOption {
 export interface AttendanceOverviewData {
   stats: AttendanceStats;
   topStudents: TopStudent[];
+  recentStudents: RecentStudent[];
   batches: BatchOption[];
+  colleges: CollegeOption[];
   subjects: SubjectOption[];
 }
 
@@ -82,6 +97,8 @@ export interface AttendanceTrendsResponse {
   data: AttendanceTrendPoint[];
   mode?: string;
   selectedDate?: string;
+  rangeStart?: string;
+  rangeEnd?: string;
 }
 
 export const getAttendanceTrends = async (
@@ -89,16 +106,20 @@ export const getAttendanceTrends = async (
   batchId = 'all',
   date?: string | null,
   subjectId = 'all',
+  collegeId = 'all',
 ): Promise<AttendanceTrendsResponse> => {
   const response = await apiClient.get<{
     success: boolean;
     data: AttendanceTrendPoint[];
     mode?: string;
     selectedDate?: string;
+    rangeStart?: string;
+    rangeEnd?: string;
   }>('/classes/dashboard/trends', {
     params: {
       timeRange,
       batchId,
+      collegeId,
       ...(date ? { date } : {}),
       ...(subjectId && subjectId !== 'all' ? { subjectId } : {}),
     },
@@ -107,6 +128,8 @@ export const getAttendanceTrends = async (
     data: response.data.data,
     mode: response.data.mode,
     selectedDate: response.data.selectedDate,
+    rangeStart: response.data.rangeStart,
+    rangeEnd: response.data.rangeEnd,
   };
 };
 

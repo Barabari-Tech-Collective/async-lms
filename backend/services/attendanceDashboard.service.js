@@ -7,12 +7,15 @@ function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
 }
 
-function parseTrendsFilters({ timeRange = '30d', batchId = 'all', date, subjectId = 'all' } = {}) {
+function parseTrendsFilters({ timeRange = '30d', batchId = 'all', collegeId = 'all', date, subjectId = 'all' } = {}) {
   if (!TIME_RANGES.has(timeRange)) {
     throw badRequest('timeRange must be 7d, 30d, or 90d');
   }
   if (subjectId !== 'all' && (typeof subjectId !== 'string' || !UUID.test(subjectId))) {
     throw badRequest('subjectId must be all or a valid UUID');
+  }
+  if (collegeId !== 'all' && (typeof collegeId !== 'string' || !UUID.test(collegeId))) {
+    throw badRequest('collegeId must be all or a valid UUID');
   }
   if (batchId !== 'all') {
     const separator = typeof batchId === 'string' ? batchId.indexOf(':') : -1;
@@ -40,6 +43,7 @@ function parseTrendsFilters({ timeRange = '30d', batchId = 'all', date, subjectI
   return {
     days: TIME_RANGES.get(timeRange),
     batchId: batchId === 'all' ? null : batchId,
+    collegeId: collegeId === 'all' ? null : collegeId,
     subjectId: subjectId === 'all' ? null : subjectId,
     date,
     dayRange,
@@ -113,6 +117,12 @@ async function getOverview(db, user) {
         HAVING MAX(attendance_percentage) > 0
         ORDER BY average DESC, recorded_classes DESC, id
         LIMIT 5
+     ),
+     recent_students AS (
+       SELECT id, full_name AS "fullName", email, created_at AS "createdAt"
+         FROM scoped_students
+        ORDER BY created_at DESC, id
+        LIMIT 5
      )
      SELECT (SELECT COUNT(*)::int FROM scoped_students) AS "totalStudents",
             (SELECT COUNT(*)::int FROM scoped_students WHERE created_at >= NOW() - INTERVAL '30 days') AS "studentsDeltaMonth",
@@ -127,13 +137,19 @@ async function getOverview(db, user) {
             (SELECT COALESCE(json_agg(json_build_object('id', id, 'fullName', "fullName", 'email', email,
                                                       'attendancePercent', ROUND(average, 1))
                                      ORDER BY average DESC, recorded_classes DESC, id), '[]') FROM top_students) AS "topStudents",
-            (SELECT COALESCE(json_agg(json_build_object('id', id, 'name', name) ORDER BY name, id), '[]') FROM batches) AS batches,
+            (SELECT COALESCE(json_agg(json_build_object('id', id, 'name', name,
+                                                       'collegeId', split_part(id, ':', 1)) ORDER BY name, id), '[]') FROM batches) AS batches,
+            (SELECT COALESCE(json_agg(json_build_object('id', id, 'name', name) ORDER BY name, id), '[]')
+               FROM scoped_colleges) AS colleges,
+            (SELECT COALESCE(json_agg(json_build_object('id', id, 'fullName', "fullName", 'email', email,
+                                                       'createdAt', "createdAt") ORDER BY "createdAt" DESC, id), '[]')
+               FROM recent_students) AS "recentStudents",
             (SELECT COALESCE(json_agg(json_build_object('id', id, 'name', name) ORDER BY order_index, name, id), '[]')
                FROM scoped_subjects) AS subjects`,
     [user.id, user.role === 'admin'],
   );
 
-  const { topStudents, batches, subjects, highestAttendingBatch, lowestAttendingBatch, ...counts } = overview;
+  const { topStudents, recentStudents, batches, colleges, subjects, highestAttendingBatch, lowestAttendingBatch, ...counts } = overview;
   const emptyBatch = { name: 'N/A', averageAttendance: 0 };
   return {
     stats: {
@@ -142,20 +158,22 @@ async function getOverview(db, user) {
       lowestAttendingBatch: lowestAttendingBatch ?? emptyBatch,
     },
     topStudents,
+    recentStudents,
     batches,
+    colleges,
     subjects,
   };
 }
 
 async function getTrends(db, user, query) {
-  const { days, batchId, subjectId, date, dayRange } = parseTrendsFilters(query);
-  const params = [user.id, user.role === 'admin', subjectId, batchId];
+  const { days, batchId, collegeId, subjectId, date, dayRange } = parseTrendsFilters(query);
+  const params = [user.id, user.role === 'admin', subjectId, batchId, collegeId];
   const localDate = `(scheduled_start_at AT TIME ZONE '${IST}')::date`;
   let windowClause;
   let summary;
   if (dayRange) {
     params.push(...dayRange);
-    windowClause = 'scheduled_start_at >= $5 AND scheduled_start_at < $6';
+    windowClause = 'scheduled_start_at >= $6 AND scheduled_start_at < $7';
     summary = `SELECT scheduled_start_at AS sort_key, class_id::text AS tie_breaker,
                       scheduled_start_at AS date, title AS day,
                       ROUND(AVG(attendance_percentage), 1) AS "onlineAttendancePercent",
@@ -165,7 +183,7 @@ async function getTrends(db, user, query) {
   } else {
     params.push(days);
     windowClause = `scheduled_start_at >= (
-      date_trunc('day', NOW() AT TIME ZONE '${IST}') - ($5::int - 1) * INTERVAL '1 day'
+      date_trunc('day', NOW() AT TIME ZONE '${IST}') - ($6::int - 1) * INTERVAL '1 day'
     ) AT TIME ZONE '${IST}' AND scheduled_start_at <= NOW()`;
     summary = `SELECT ${localDate} AS sort_key, '' AS tie_breaker,
                       TO_CHAR(${localDate}, 'DD-MM-YYYY') AS date, TO_CHAR(${localDate}, 'Dy') AS day,
@@ -181,9 +199,13 @@ async function getTrends(db, user, query) {
        SELECT * FROM scoped_attendance
         WHERE ($3::uuid IS NULL OR subject_id = $3)
           AND ($4::text IS NULL OR college_id::text || ':' || batch_year = $4)
+          AND ($5::uuid IS NULL OR college_id = $5)
           AND ${windowClause}
      ), summary AS (${summary})
      SELECT ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM scoped_subjects WHERE id = $3)) AS "courseAllowed",
+            ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM scoped_colleges WHERE id = $5)) AS "collegeAllowed",
+            ${dayRange ? 'NULL::text' : `TO_CHAR((NOW() AT TIME ZONE '${IST}')::date - ($6::int - 1), 'DD-MM-YYYY')`} AS "rangeStart",
+            ${dayRange ? 'NULL::text' : `TO_CHAR((NOW() AT TIME ZONE '${IST}')::date, 'DD-MM-YYYY')`} AS "rangeEnd",
             COALESCE((SELECT json_agg(to_jsonb(summary) - 'sort_key' - 'tie_breaker' ORDER BY sort_key, tie_breaker)
                         FROM summary), '[]') AS data`,
     params,
@@ -192,8 +214,14 @@ async function getTrends(db, user, query) {
   if (!result.courseAllowed) {
     throw Object.assign(new Error('You do not have access to this course'), { status: 403 });
   }
+  if (result.collegeAllowed === false) {
+    throw Object.assign(new Error('You do not have access to this college'), { status: 403 });
+  }
 
-  return dayRange ? { mode: 'day', selectedDate: date, data: result.data } : { data: result.data };
+  if (dayRange) return { mode: 'day', selectedDate: date, data: result.data };
+  return result.rangeStart && result.rangeEnd
+    ? { data: result.data, rangeStart: result.rangeStart, rangeEnd: result.rangeEnd }
+    : { data: result.data };
 }
 
 module.exports = { getOverview, getTrends };

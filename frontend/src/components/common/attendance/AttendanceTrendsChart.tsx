@@ -11,23 +11,28 @@ import {
   type TooltipValueType,
 } from 'recharts';
 import { ChevronDown, Calendar, X } from 'lucide-react';
-import type { AttendanceTrendPoint, BatchOption, SubjectOption } from '@/services/attendance';
+import type { AttendanceTrendPoint, BatchOption, CollegeOption, SubjectOption } from '@/services/attendance';
 import { formatEventTime, formatToDDMMYYYY } from '@/utils/dateFormat';
 
 interface AttendanceTrendsChartProps {
   data: AttendanceTrendPoint[];
   batches: BatchOption[];
+  colleges: CollegeOption[];
   subjects: SubjectOption[];
   timeRange: string;
   selectedBatch: string;
+  selectedCollege: string;
   selectedSubject: string;
   onTimeRangeChange: (range: string) => void;
   onBatchChange: (batch: string) => void;
+  onCollegeChange: (college: string) => void;
   onSubjectChange: (subject: string) => void;
   isLoading?: boolean;
   selectedDate?: string | null;
   onClearDateSelection?: () => void;
   errorAction?: React.ReactNode;
+  rangeStart?: string;
+  rangeEnd?: string;
 }
 
 type AttendanceTooltipProps = Pick<TooltipContentProps<TooltipValueType, string>, 'active' | 'payload'> & {
@@ -62,17 +67,22 @@ const CustomTooltip = ({ active, payload, isDateMode }: AttendanceTooltipProps) 
 export const AttendanceTrendsChart: React.FC<AttendanceTrendsChartProps> = ({
   data,
   batches,
+  colleges,
   subjects,
   timeRange,
   selectedBatch,
+  selectedCollege,
   selectedSubject,
   onTimeRangeChange,
   onBatchChange,
+  onCollegeChange,
   onSubjectChange,
   isLoading,
   selectedDate,
   onClearDateSelection,
   errorAction,
+  rangeStart,
+  rangeEnd,
 }) => {
   const isDateMode = Boolean(selectedDate);
   const formatAxisValue = isDateMode ? formatEventTime : formatToDDMMYYYY;
@@ -126,6 +136,22 @@ export const AttendanceTrendsChart: React.FC<AttendanceTrendsChartProps> = ({
               <ChevronDown className='w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none' />
             </div>
           )}
+
+          {/* Batch Filter Select */}
+          <div className='relative'>
+            <select
+              value={selectedCollege}
+              aria-label='Filter by college'
+              onChange={(e) => onCollegeChange(e.target.value)}
+              className='appearance-none bg-slate-900 text-white text-xs font-medium rounded-xl pl-3.5 pr-8 py-2 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 shadow-xs max-w-[150px] truncate'
+            >
+              <option value='all'>All colleges</option>
+              {colleges.map((college) => (
+                <option key={college.id} value={college.id}>{college.name}</option>
+              ))}
+            </select>
+            <ChevronDown className='w-3.5 h-3.5 text-slate-300 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none' />
+          </div>
 
           {/* Batch Filter Select */}
           <div className='relative'>
@@ -233,9 +259,10 @@ export const AttendanceTrendsChart: React.FC<AttendanceTrendsChartProps> = ({
                 dataKey='date'
                 tickLine={false}
                 axisLine={false}
-                tick={{ fontSize: 11, fill: '#94A3B8' }}
+                tick={isDateMode ? { fontSize: 11, fill: '#94A3B8' } : false}
                 tickFormatter={formatAxisValue}
-                interval={isDateMode ? 0 : Math.floor(chartData.length / 4)}
+                interval={isDateMode ? 0 : 'preserveStartEnd'}
+                height={isDateMode ? 30 : 8}
               />
               <YAxis
                 domain={[0, 100]}
@@ -264,7 +291,7 @@ export const AttendanceTrendsChart: React.FC<AttendanceTrendsChartProps> = ({
       </div>
 
       {/* Bottom Axis Indicator Pills (rendered only when data points exist) */}
-      {chartData.length > 0 && (
+      {(chartData.length > 0 || (!isDateMode && rangeStart && rangeEnd)) && (
         <div className='flex items-center justify-between px-6 pt-2 border-t border-slate-100 text-xs text-slate-500 font-medium'>
           {isDateMode ? (
             <>
@@ -281,15 +308,11 @@ export const AttendanceTrendsChart: React.FC<AttendanceTrendsChartProps> = ({
           ) : (
             <>
               <span className='px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600'>
-                {formatToDDMMYYYY(chartData[0]?.date)}
+                {rangeStart || formatToDDMMYYYY(chartData[0]?.date)}
               </span>
-              {chartData.length > 2 && (
-                <span className='px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600'>
-                  {formatToDDMMYYYY(chartData[Math.floor(chartData.length / 2)]?.date)}
-                </span>
-              )}
+              <span className='text-xs text-slate-400'>Selected date range</span>
               <span className='px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600'>
-                {formatToDDMMYYYY(chartData[chartData.length - 1]?.date)}
+                {rangeEnd || formatToDDMMYYYY(chartData[chartData.length - 1]?.date)}
               </span>
             </>
           )}

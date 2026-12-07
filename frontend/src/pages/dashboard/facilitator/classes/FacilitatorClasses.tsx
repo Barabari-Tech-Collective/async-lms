@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Info,
   MoreVertical,
   OctagonX,
   Pencil,
@@ -92,6 +93,10 @@ import type { AttendanceRow, ClassFilter } from '@/services/classes';
 const pendingStatuses = ['creating', 'ending', 'sync_pending', 'processing'];
 const primaryButton =
   'bg-[#333d7c] text-white hover:bg-[#1e2653] rounded-xl h-10 px-4 font-semibold shadow-xs';
+const selectInputClass =
+  'h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20 disabled:opacity-60';
+const invalidInputClass =
+  'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-200';
 
 const formatMetric = (value: number | string | null, unit: string) =>
   value == null
@@ -443,6 +448,116 @@ function AutoRecordingToggle({
   );
 }
 
+function ClassAttendancePolicyFields({
+  idPrefix,
+  threshold,
+  grace,
+  onThresholdChange,
+  onGraceChange,
+  fieldErrors,
+}: {
+  idPrefix: string;
+  threshold: string;
+  grace: string;
+  onThresholdChange: (next: string) => void;
+  onGraceChange: (next: string) => void;
+  fieldErrors: ClassFieldErrors;
+}) {
+  return (
+    <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+      <div className='grid gap-1.5 content-start'>
+        <label
+          htmlFor={`${idPrefix}-threshold`}
+          className='text-sm font-medium text-slate-700'
+        >
+          Attendance threshold (%)
+        </label>
+        <Input
+          id={`${idPrefix}-threshold`}
+          name='threshold'
+          type='number'
+          min={0}
+          max={100}
+          step='0.01'
+          value={threshold}
+          aria-invalid={Boolean(fieldErrors.threshold) || undefined}
+          aria-describedby={
+            fieldErrors.threshold ? `${idPrefix}-threshold-error` : undefined
+          }
+          onChange={(event) => onThresholdChange(event.target.value)}
+          className={cn(
+            'h-10 rounded-xl',
+            fieldErrors.threshold && invalidInputClass,
+          )}
+        />
+        <FieldError
+          id={`${idPrefix}-threshold-error`}
+          message={fieldErrors.threshold}
+        />
+      </div>
+
+      <div className='grid gap-1.5 content-start'>
+        <div className='flex items-center gap-1.5'>
+          <label
+            htmlFor={`${idPrefix}-grace`}
+            className='text-sm font-medium text-slate-700'
+          >
+            Grace period (minutes)
+          </label>
+          <div className='relative inline-flex items-center group'>
+            <button
+              type='button'
+              aria-label='How grace period works'
+              aria-describedby={`${idPrefix}-grace-tooltip`}
+              className='inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-400 hover:bg-indigo-50 hover:text-[#333d7c] focus:bg-indigo-50 focus:text-[#333d7c] focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20'
+            >
+              <Info className='h-3.5 w-3.5' aria-hidden='true' />
+            </button>
+            <div
+              id={`${idPrefix}-grace-tooltip`}
+              role='tooltip'
+              className='pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 transition-opacity duration-150 absolute bottom-full right-0 mb-2 z-50 w-72 sm:w-80 rounded-xl border border-slate-200 bg-slate-900 p-3 text-xs leading-relaxed text-slate-100 shadow-lg'
+            >
+              <p className='font-semibold text-white mb-1'>
+                Grace period
+              </p>
+              <p className='text-slate-200'>
+                If your class runs past its scheduled end time, attendance can
+                still count during these extra minutes. Attendance stops
+                counting when the class ends or the grace period runs out,
+                whichever comes first.
+              </p>
+              <p className='mt-1.5 text-slate-300'>
+                If your class is scheduled to end at 8:30 PM and you set a
+                30-minute grace period, attendance counts until 8:45 PM if the
+                class ends then, or until 9:00 PM if it runs longer.
+              </p>
+            </div>
+          </div>
+        </div>
+        <Input
+          id={`${idPrefix}-grace`}
+          name='grace'
+          type='number'
+          min={1}
+          max={1440}
+          value={grace}
+          aria-invalid={Boolean(fieldErrors.grace) || undefined}
+          aria-describedby={
+            fieldErrors.grace ? `${idPrefix}-grace-error` : undefined
+          }
+          onChange={(event) => onGraceChange(event.target.value)}
+          className={cn(
+            'h-10 rounded-xl',
+            fieldErrors.grace && invalidInputClass,
+          )}
+        />
+        <FieldError id={`${idPrefix}-grace-error`} message={fieldErrors.grace} />
+      </div>
+    </div>
+  );
+}
+
 function ClassScheduleFields({
   idPrefix,
   date,
@@ -724,9 +839,6 @@ function CreateClassDialog({
     create.mutate({ ...payload, idempotencyKey: submission.current.key });
   }
 
-  const invalidInputClass =
-    'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-200';
-
   return (
     <Dialog
       open
@@ -745,7 +857,7 @@ function CreateClassDialog({
         </DialogHeader>
         <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
           <fieldset disabled={create.isPending} className='grid gap-4'>
-            <div className='grid gap-1.5'>
+            <div className='grid gap-2'>
               <label
                 htmlFor='schedule-course'
                 className='text-sm font-medium text-slate-700'
@@ -766,7 +878,7 @@ function CreateClassDialog({
                   clearFieldError('course', 'college', 'batch');
                 }}
                 className={cn(
-                  'h-10 rounded-xl border border-slate-200 bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-[#333d7c]/20',
+                  selectInputClass,
                   fieldErrors.course && 'border-rose-400 focus:ring-rose-200',
                 )}
               >
@@ -796,10 +908,10 @@ function CreateClassDialog({
                 You have no assigned courses.
               </p>
             )}
-            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-3'>
-              <legend className='px-1 text-sm font-semibold text-slate-800'>Class audience</legend>
-              <div className='flex min-w-0 flex-col gap-4'>
-                <div className='flex min-w-0 flex-col gap-1.5'>
+            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-4'>
+              <legend className='px-1.5 text-sm font-semibold text-slate-800'>Class audience</legend>
+              <div className='mt-1 flex min-w-0 flex-col gap-4'>
+                <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='schedule-college' className='text-sm font-medium text-slate-700'>
                     College
                   </label>
@@ -809,7 +921,10 @@ function CreateClassDialog({
                     disabled={!audience.data?.length || audience.isError}
                     aria-invalid={Boolean(fieldErrors.college) || undefined}
                     aria-describedby={fieldErrors.college ? 'schedule-college-error' : undefined}
-                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    className={cn(
+                      selectInputClass,
+                      fieldErrors.college && 'border-rose-400 focus:ring-rose-200',
+                    )}
                     onChange={(event) => {
                       setCollegeId(event.target.value);
                       setBatch('all');
@@ -823,7 +938,7 @@ function CreateClassDialog({
                   </select>
                   <FieldError id='schedule-college-error' message={fieldErrors.college} />
                 </div>
-                <div className='flex min-w-0 flex-col gap-1.5'>
+                <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='schedule-batch' className='text-sm font-medium text-slate-700'>
                     Batch
                   </label>
@@ -833,7 +948,10 @@ function CreateClassDialog({
                     disabled={!college}
                     aria-invalid={Boolean(fieldErrors.batch) || undefined}
                     aria-describedby={fieldErrors.batch ? 'schedule-batch-error' : undefined}
-                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    className={cn(
+                      selectInputClass,
+                      fieldErrors.batch && 'border-rose-400 focus:ring-rose-200',
+                    )}
                     onChange={(event) => {
                       setBatch(event.target.value);
                       clearFieldError('batch');
@@ -923,75 +1041,20 @@ function CreateClassDialog({
               fieldErrors={fieldErrors}
               disabled={create.isPending}
             />
-            <div className='grid grid-cols-2 gap-3'>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='schedule-threshold'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Attendance threshold (%)
-                </label>
-                <Input
-                  id='schedule-threshold'
-                  name='threshold'
-                  type='number'
-                  min={0}
-                  max={100}
-                  step='0.01'
-                  value={threshold}
-                  aria-invalid={Boolean(fieldErrors.threshold) || undefined}
-                  aria-describedby={
-                    fieldErrors.threshold
-                      ? 'schedule-threshold-error'
-                      : undefined
-                  }
-                  onChange={(event) => {
-                    setThreshold(event.target.value);
-                    clearFieldError('threshold');
-                  }}
-                  className={cn(
-                    'h-10 rounded-xl',
-                    fieldErrors.threshold && invalidInputClass,
-                  )}
-                />
-                <FieldError
-                  id='schedule-threshold-error'
-                  message={fieldErrors.threshold}
-                />
-              </div>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='schedule-grace'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Grace period (minutes)
-                </label>
-                <Input
-                  id='schedule-grace'
-                  name='grace'
-                  type='number'
-                  min={1}
-                  max={1440}
-                  value={grace}
-                  aria-invalid={Boolean(fieldErrors.grace) || undefined}
-                  aria-describedby={
-                    fieldErrors.grace ? 'schedule-grace-error' : undefined
-                  }
-                  onChange={(event) => {
-                    setGrace(event.target.value);
-                    clearFieldError('grace');
-                  }}
-                  className={cn(
-                    'h-10 rounded-xl',
-                    fieldErrors.grace && invalidInputClass,
-                  )}
-                />
-                <FieldError
-                  id='schedule-grace-error'
-                  message={fieldErrors.grace}
-                />
-              </div>
-            </div>
+            <ClassAttendancePolicyFields
+              idPrefix='schedule'
+              threshold={threshold}
+              grace={grace}
+              onThresholdChange={(next) => {
+                setThreshold(next);
+                clearFieldError('threshold');
+              }}
+              onGraceChange={(next) => {
+                setGrace(next);
+                clearFieldError('grace');
+              }}
+              fieldErrors={fieldErrors}
+            />
             <AutoRecordingToggle
               id='schedule-recording'
               checked={autoRecordingEnabled}
@@ -1161,9 +1224,6 @@ function EditClassDialog({
     });
   }
 
-  const invalidInputClass =
-    'border-rose-400 focus-visible:border-rose-500 focus-visible:ring-rose-200';
-
   return (
     <Dialog
       open
@@ -1183,13 +1243,13 @@ function EditClassDialog({
         </DialogHeader>
         <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
           <fieldset disabled={save.isPending} className='grid gap-4'>
-            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-3'>
-              <legend className='px-1 text-sm font-semibold text-slate-800'>Class audience</legend>
-              <div className='flex min-w-0 flex-col gap-4'>
-                <div className='flex min-w-0 flex-col gap-1.5'>
+            <fieldset className='min-w-0 rounded-xl border border-slate-200 p-4'>
+              <legend className='px-1.5 text-sm font-semibold text-slate-800'>Class audience</legend>
+              <div className='mt-1 flex min-w-0 flex-col gap-4'>
+                <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='edit-course' className='text-sm font-medium text-slate-700'>Course</label>
                   <select id='edit-course' value={course} aria-invalid={Boolean(fieldErrors.course)}
-                    aria-describedby='edit-course-error' className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm'
+                    aria-describedby='edit-course-error' className={cn(selectInputClass, fieldErrors.course && 'border-rose-400 focus:ring-rose-200')}
                     onChange={(event) => {
                       setCourse(event.target.value);
                       setCollegeId('all');
@@ -1204,11 +1264,11 @@ function EditClassDialog({
                   <FieldError id='edit-course-error' message={fieldErrors.course} />
                   {courses.isError && <QueryError error={courses.error} retry={() => void courses.refetch()} />}
                 </div>
-                <div className='flex min-w-0 flex-col gap-1.5'>
+                <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='edit-college' className='text-sm font-medium text-slate-700'>College</label>
                   <select id='edit-college' value={collegeId} disabled={!audience.data?.length}
                     aria-invalid={Boolean(fieldErrors.college)} aria-describedby='edit-college-error'
-                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    className={cn(selectInputClass, fieldErrors.college && 'border-rose-400 focus:ring-rose-200')}
                     onChange={(event) => {
                       setCollegeId(event.target.value);
                       setBatch('all');
@@ -1220,11 +1280,11 @@ function EditClassDialog({
                   </select>
                   <FieldError id='edit-college-error' message={fieldErrors.college} />
                 </div>
-                <div className='flex min-w-0 flex-col gap-1.5'>
+                <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='edit-batch' className='text-sm font-medium text-slate-700'>Batch</label>
                   <select id='edit-batch' value={batch} disabled={!college}
                     aria-invalid={Boolean(fieldErrors.batch)} aria-describedby='edit-batch-error'
-                    className='h-10 w-full min-w-0 truncate rounded-xl border border-slate-200 bg-background px-3 text-sm disabled:opacity-60'
+                    className={cn(selectInputClass, fieldErrors.batch && 'border-rose-400 focus:ring-rose-200')}
                     onChange={(event) => {
                       setBatch(event.target.value);
                       clearFieldError('batch');
@@ -1304,70 +1364,20 @@ function EditClassDialog({
                   : 'Saving will send a Calendar invitation once Google Meet is ready.'}
               </p>
             )}
-            <div className='grid grid-cols-2 gap-3'>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='edit-threshold'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Attendance threshold (%)
-                </label>
-                <Input
-                  id='edit-threshold'
-                  name='threshold'
-                  type='number'
-                  min={0}
-                  max={100}
-                  step='0.01'
-                  value={threshold}
-                  aria-invalid={Boolean(fieldErrors.threshold) || undefined}
-                  aria-describedby={
-                    fieldErrors.threshold ? 'edit-threshold-error' : undefined
-                  }
-                  onChange={(event) => {
-                    setThreshold(event.target.value);
-                    clearFieldError('threshold');
-                  }}
-                  className={cn(
-                    'h-10 rounded-xl',
-                    fieldErrors.threshold && invalidInputClass,
-                  )}
-                />
-                <FieldError
-                  id='edit-threshold-error'
-                  message={fieldErrors.threshold}
-                />
-              </div>
-              <div className='grid gap-1.5 content-start'>
-                <label
-                  htmlFor='edit-grace'
-                  className='text-sm font-medium text-slate-700'
-                >
-                  Grace period (minutes)
-                </label>
-                <Input
-                  id='edit-grace'
-                  name='grace'
-                  type='number'
-                  min={1}
-                  max={1440}
-                  value={grace}
-                  aria-invalid={Boolean(fieldErrors.grace) || undefined}
-                  aria-describedby={
-                    fieldErrors.grace ? 'edit-grace-error' : undefined
-                  }
-                  onChange={(event) => {
-                    setGrace(event.target.value);
-                    clearFieldError('grace');
-                  }}
-                  className={cn(
-                    'h-10 rounded-xl',
-                    fieldErrors.grace && invalidInputClass,
-                  )}
-                />
-                <FieldError id='edit-grace-error' message={fieldErrors.grace} />
-              </div>
-            </div>
+            <ClassAttendancePolicyFields
+              idPrefix='edit'
+              threshold={threshold}
+              grace={grace}
+              onThresholdChange={(next) => {
+                setThreshold(next);
+                clearFieldError('threshold');
+              }}
+              onGraceChange={(next) => {
+                setGrace(next);
+                clearFieldError('grace');
+              }}
+              fieldErrors={fieldErrors}
+            />
             <AutoRecordingToggle
               id='edit-recording'
               checked={autoRecordingEnabled}

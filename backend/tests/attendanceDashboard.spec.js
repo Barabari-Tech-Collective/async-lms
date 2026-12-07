@@ -26,6 +26,7 @@ test('dashboard filters reject invalid dates, ranges, course IDs and batch IDs',
     { date: ['2026-11-19', '2026-11-20'] },
     { timeRange: '15d' },
     { subjectId: 'invalid' },
+    { collegeId: 'invalid' },
     { batchId: '2026' },
   ]) {
     await assert.rejects(getTrends(db, admin, query), { status: 400 });
@@ -35,7 +36,7 @@ test('dashboard filters reject invalid dates, ranges, course IDs and batch IDs',
 test('single-day filters bind both date formats to the same half-open IST window', async () => {
   const db = {
     query: async (_sql, params) => {
-      assert.deepEqual(params.slice(4).map((bound) => bound.toISOString()), [
+      assert.deepEqual(params.slice(5).map((bound) => bound.toISOString()), [
         '2028-02-28T18:30:00.000Z',
         '2028-02-29T18:30:00.000Z',
       ]);
