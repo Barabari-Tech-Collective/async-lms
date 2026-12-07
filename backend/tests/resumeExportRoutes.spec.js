@@ -400,12 +400,20 @@ test('Phase 3 Error Mapping (503/504) & Rate Limiting (429)', async (t) => {
     });
     assert.equal(timeoutRes.status, 504);
 
-    // 3rd request hits PDF_EXPORT_RATE_LIMIT=2
+    // 3rd request for same student hits PDF_EXPORT_RATE_LIMIT=2
     mode = 'ok';
     const limitedRes = await fetch(`${srv.baseUrl}/api/v1/assistant/resume/${RESUME_UUID}/export/pdf`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(limitedRes.status, 429);
+
+    // Different authenticated student on same IP retains their independent quota (not 429)
+    const otherStudentToken = signToken('user-other-999');
+    const otherStudentRes = await fetch(`${srv.baseUrl}/api/v1/assistant/resume/${RESUME_UUID}/export/pdf`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${otherStudentToken}` },
+    });
+    assert.equal(otherStudentRes.status, 404);
   });
 });

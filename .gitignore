@@ -41,8 +41,6 @@ backend/scripts/
 otp_log.txt
 backend/otp_log.txt
 
-# Docs, markdown, text, and PDF documents
+# Resume PDF deployment guide & local scratch notes (scoped; avoid blanket *.md/*.txt/*.pdf)
 docs/
-*.md
-*.txt
-*.pdf
+RESUME_PDF_DEPLOYMENT_AND_ATS_REPORT.md

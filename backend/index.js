@@ -27,6 +27,7 @@ const cors = require('cors');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const { closeBrowser: closeResumePdfBrowser } = require('./services/resumePdfService');
 const {
   registerWorker,
   heartbeat,
@@ -356,3 +357,24 @@ initPools().catch((err) => {
     err.message,
   );
 });
+
+let isShuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[Shutdown] Received ${signal}; closing Chromium and HTTP server...`);
+
+  const forceTimer = setTimeout(() => process.exit(0), 5000);
+  if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+  try {
+    await closeResumePdfBrowser();
+  } catch (err) {
+    console.warn('[Shutdown] Error closing PDF Chromium:', err?.message || err);
+  }
+
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
