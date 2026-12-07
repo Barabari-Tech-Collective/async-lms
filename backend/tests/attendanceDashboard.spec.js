@@ -9,6 +9,7 @@ const admin = { id: uuid(1), role: 'admin' };
 const facilitator = { id: uuid(2), role: 'facilitator' };
 const collegeA = uuid(11);
 const collegeB = uuid(12);
+const emptyCollege = uuid(13);
 const web = uuid(21);
 const dataScience = uuid(22);
 const noClasses = uuid(23);
@@ -70,12 +71,15 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     CREATE TEMP TABLE roles (id int, role_key text);
     CREATE TEMP TABLE users (id uuid, full_name text, email text, role_id int, created_at timestamptz DEFAULT now(), deleted_at timestamptz);
     CREATE TEMP TABLE student_profiles (user_id uuid, college_id uuid, expected_graduation_year text, year int, created_at timestamptz DEFAULT now());
+    CREATE TEMP TABLE user_subjects (user_id uuid, subject_id uuid);
     CREATE TEMP TABLE classes (id uuid, subject_id uuid, title text, scheduled_start_at timestamptz);
     CREATE TEMP TABLE attendance (class_id uuid, student_id uuid, attendance_percentage numeric);
     CREATE TEMP TABLE class_students (class_id uuid, student_id uuid, roster_status text DEFAULT 'eligible');
 
-    INSERT INTO colleges (id, name) VALUES ('${collegeA}', 'College A'), ('${collegeB}', 'College B');
-    INSERT INTO facilitator_colleges (facilitator_id, college_id) VALUES ('${facilitator.id}', '${collegeA}');
+    INSERT INTO colleges (id, name) VALUES
+      ('${collegeA}', 'College A'), ('${collegeB}', 'College B'), ('${emptyCollege}', 'Empty College');
+    INSERT INTO facilitator_colleges (facilitator_id, college_id) VALUES
+      ('${facilitator.id}', '${collegeA}'), ('${facilitator.id}', '${emptyCollege}');
     INSERT INTO subjects VALUES
       ('${web}', 'Web Development', 1, false),
       ('${dataScience}', 'Data Science', 2, false),
@@ -97,6 +101,9 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
       ('${uuid(33)}', '${collegeA}', NULL, 2026),
       ('${uuid(34)}', '${collegeA}', NULL, 2026);
     UPDATE student_profiles SET created_at = NOW() - INTERVAL '60 days' WHERE user_id = '${uuid(31)}';
+    INSERT INTO user_subjects VALUES
+      ('${uuid(31)}', '${web}'), ('${uuid(31)}', '${noClasses}'),
+      ('${uuid(32)}', '${web}'), ('${uuid(33)}', '${dataScience}');
 
     CREATE TEMP TABLE test_dates AS SELECT
       ((NOW() AT TIME ZONE 'Asia/Kolkata')::date - 1) AS day,
@@ -120,6 +127,8 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
            TO_CHAR(day, 'DD-MM-YYYY') AS selected FROM test_dates
   `);
   const overview = await getOverview(db, admin);
+  assert.equal(overview.stats.totalStudents, 4);
+  assert.equal(overview.stats.totalColleges, 3);
   assert.deepEqual(overview.subjects.map(({ id }) => id), [web, dataScience, noClasses, revokedCourse]);
   assert.equal(overview.stats.totalCohorts, 2);
   assert.equal(overview.stats.cohortsDeltaMonth, 1);
@@ -127,6 +136,12 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
   assert.equal(overview.stats.lowestAttendingBatch.averageAttendance, 50);
 
   const scopedOverview = await getOverview(db, facilitator);
+  assert.equal(scopedOverview.stats.totalStudents, 1);
+  assert.equal(scopedOverview.stats.studentsDeltaMonth, 1);
+  assert.equal(scopedOverview.stats.totalColleges, 1);
+  assert.equal(scopedOverview.stats.collegesDeltaMonth, 1);
+  assert.deepEqual(scopedOverview.colleges.map(({ id }) => id), [collegeA, emptyCollege]);
+  assert.equal(scopedOverview.recentStudents.length, 3);
   assert.deepEqual(scopedOverview.subjects.map(({ id }) => id), [web, noClasses]);
   assert.deepEqual(scopedOverview.topStudents.map(({ id }) => id), [uuid(31)]);
   assert.equal(scopedOverview.stats.highestAttendingBatch.averageAttendance, 85);
@@ -201,7 +216,7 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     await db.query(`
       ALTER TABLE classes ADD COLUMN facilitator_id uuid, ADD COLUMN status text,
         ADD COLUMN planned_end_at timestamptz, ADD COLUMN grace_period_minutes int DEFAULT 30,
-        ADD COLUMN actual_end_at timestamptz;
+        ADD COLUMN actual_end_at timestamptz, ADD COLUMN target_college_id uuid;
       INSERT INTO classes (id, subject_id, title, scheduled_start_at, planned_end_at, status, facilitator_id)
       VALUES ('${uuid(45)}', '${web}', 'Stale scheduled class', NOW() - INTERVAL '1 day',
               NOW() - INTERVAL '23 hours', 'scheduled', '${facilitator.id}'),
@@ -212,7 +227,7 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     `);
     const upcoming = await request('/?status=upcoming&limit=2', 'facilitator');
     assert.equal(upcoming.status, 200);
-    assert.deepEqual((await upcoming.json()).data.map(({ title }) => title), ['Active class', 'Tomorrow']);
+    assert.deepEqual((await upcoming.json()).data.map(({ title }) => title), ['Tomorrow', 'Active class']);
 
     await db.query(`
       ALTER TABLE users ADD COLUMN token_version int DEFAULT 0;

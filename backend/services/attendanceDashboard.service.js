@@ -94,6 +94,22 @@ const SCOPED_DATA = `
 async function getOverview(db, user) {
   const { rows: [overview] } = await db.query(
     `WITH ${SCOPED_DATA},
+     schedulable_students AS (
+       SELECT st.id, st.college_id, st.created_at
+         FROM scoped_students st
+        WHERE $2::boolean OR EXISTS (
+          SELECT 1 FROM user_subjects us
+          JOIN scoped_subjects s ON s.id = us.subject_id
+          WHERE us.user_id = st.id
+        )
+     ),
+     schedulable_colleges AS (
+       SELECT c.id, c.created_at
+         FROM scoped_colleges c
+        WHERE $2::boolean OR EXISTS (
+          SELECT 1 FROM schedulable_students st WHERE st.college_id = c.id
+        )
+     ),
      batches AS (
        SELECT college_id::text || ':' || batch_year AS id,
               college_name || ' - ' || batch_year AS name,
@@ -124,12 +140,12 @@ async function getOverview(db, user) {
         ORDER BY created_at DESC, id
         LIMIT 5
      )
-     SELECT (SELECT COUNT(*)::int FROM scoped_students) AS "totalStudents",
-            (SELECT COUNT(*)::int FROM scoped_students WHERE created_at >= NOW() - INTERVAL '30 days') AS "studentsDeltaMonth",
+     SELECT (SELECT COUNT(DISTINCT id)::int FROM schedulable_students) AS "totalStudents",
+            (SELECT COUNT(DISTINCT id)::int FROM schedulable_students WHERE created_at >= NOW() - INTERVAL '30 days') AS "studentsDeltaMonth",
             (SELECT COUNT(*)::int FROM batches) AS "totalCohorts",
             (SELECT COUNT(*)::int FROM batches WHERE first_profile_at >= NOW() - INTERVAL '30 days') AS "cohortsDeltaMonth",
-            (SELECT COUNT(*)::int FROM scoped_colleges) AS "totalColleges",
-            (SELECT COUNT(*)::int FROM scoped_colleges WHERE created_at >= NOW() - INTERVAL '30 days') AS "collegesDeltaMonth",
+            (SELECT COUNT(*)::int FROM schedulable_colleges) AS "totalColleges",
+            (SELECT COUNT(*)::int FROM schedulable_colleges WHERE created_at >= NOW() - INTERVAL '30 days') AS "collegesDeltaMonth",
             (SELECT json_build_object('name', name, 'averageAttendance', ROUND(average, 1))
                FROM batch_attendance ORDER BY average DESC, name LIMIT 1) AS "highestAttendingBatch",
             (SELECT json_build_object('name', name, 'averageAttendance', ROUND(average, 1))

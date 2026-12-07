@@ -1,5 +1,5 @@
 import { Suspense, lazy } from 'react';
-import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import App from '@/App';
 import PrivateRoute from './PrivateRoute';
@@ -92,9 +92,6 @@ const CourseViewLayout = lazyWithRetry(() => import('@/layouts/CourseLayout'));
 // Facilitator Dashboard
 const FacilitatorDashboardLayout = lazyWithRetry(
   () => import('@/layouts/FacilitatorDashboardLayout'),
-);
-const FacilitatorHome = lazyWithRetry(
-  () => import('@/pages/dashboard/facilitator/FacilitatorHome'),
 );
 const FacilitatorStudents = lazyWithRetry(
   () => import('@/pages/dashboard/facilitator/FacilitatorUsers'),
@@ -280,9 +277,9 @@ const router = createBrowserRouter([
             path: 'dashboard/facilitator',
             element: <FacilitatorDashboardLayout />,
             children: [
-              { index: true, element: <FacilitatorHome /> },
+              { index: true, element: <AttendanceDashboard /> },
               { path: 'students', element: <FacilitatorStudents /> },
-              { path: 'attendance', element: <AttendanceDashboard /> },
+              { path: 'attendance', element: <Navigate to='..' replace /> },
               { path: 'attendance/classes', element: <FacilitatorClasses /> },
               { path: 'attendance/recordings', element: <ClassRecordings facilitator /> },
               { path: 'assignments', element: <AssignmentManagement /> },

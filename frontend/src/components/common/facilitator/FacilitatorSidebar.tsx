@@ -69,8 +69,10 @@ export default function FacilitatorSidebar({
     : isAttendanceActive;
 
   const handleLinkClick = () => {
-    if (isMobile && onCloseMobile) {
-      onCloseMobile();
+    if (isMobile) {
+      onCloseMobile?.();
+    } else if (isOpen) {
+      toggle();
     }
   };
 
@@ -80,13 +82,6 @@ export default function FacilitatorSidebar({
       setAttendanceMenu({ locationKey: location.key, open: true });
     } else {
       setAttendanceMenu({ locationKey: location.key, open: !isAttendanceOpen });
-    }
-  };
-
-  const handleDashboardSubClick = () => {
-    handleLinkClick();
-    if (isOpen && !isMobile) {
-      toggle();
     }
   };
 
@@ -130,6 +125,7 @@ export default function FacilitatorSidebar({
           <NavLink
             key={item.name}
             to={item.path}
+            aria-label={item.name}
             end={item.path === '/dashboard/facilitator'}
             onClick={handleLinkClick}
             className={({ isActive }) =>
@@ -210,23 +206,8 @@ export default function FacilitatorSidebar({
           {isAttendanceOpen && (isOpen || isMobile) && (
             <div className='pl-9 pr-1 space-y-1 animate-in fade-in duration-150'>
               <NavLink
-                to='/dashboard/facilitator/attendance'
-                end
-                onClick={handleDashboardSubClick}
-                className={({ isActive }) =>
-                  cn(
-                    'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
-                    isActive
-                      ? 'bg-slate-800/90 text-yellow-400 font-semibold'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40',
-                  )
-                }
-              >
-                Dashboard
-              </NavLink>
-              <NavLink
                 to='/dashboard/facilitator/attendance/classes'
-                onClick={handleDashboardSubClick}
+                onClick={handleLinkClick}
                 className={({ isActive }) =>
                   cn(
                     'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
@@ -240,7 +221,7 @@ export default function FacilitatorSidebar({
               </NavLink>
               <NavLink
                 to='/dashboard/facilitator/attendance/recordings'
-                onClick={handleDashboardSubClick}
+                onClick={handleLinkClick}
                 className={({ isActive }) =>
                   cn(
                     'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
@@ -260,6 +241,7 @@ export default function FacilitatorSidebar({
           <NavLink
             key={item.name}
             to={item.path}
+            aria-label={item.name}
             end={item.path === '/dashboard/facilitator'}
             onClick={handleLinkClick}
             className={({ isActive }) =>
