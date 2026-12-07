@@ -5,6 +5,8 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { execFile } = require('child_process');
 const puppeteer = require('puppeteer-core');
 
@@ -125,10 +127,21 @@ async function resolveBrowserLaunchConfig() {
     chromium.setGraphicsMode = false;
     const executablePath = await chromium.executablePath();
     if (executablePath && fs.existsSync(executablePath)) {
+      // @sparticuz/chromium only sets FONTCONFIG_PATH inside AWS Lambda/Vercel;
+      // EC2 & Render servers also need FONTCONFIG_PATH pointed at the bundled /tmp/fonts dir
+      // so minimal Linux AMIs never render blank-glyph PDFs when web fonts fall back.
+      const bundledFontsDir = path.join(os.tmpdir(), 'fonts');
+      if (!process.env.FONTCONFIG_PATH && fs.existsSync(path.join(bundledFontsDir, 'fonts.conf'))) {
+        process.env.FONTCONFIG_PATH = bundledFontsDir;
+      }
+      if (!process.env.HOME) {
+        process.env.HOME = os.tmpdir();
+      }
       return {
         executablePath,
         args: puppeteer.defaultArgs({ args: chromium.args, headless: 'shell' }),
         headless: 'shell',
+        env: { ...process.env },
       };
     }
   } catch (err) {
@@ -373,7 +386,7 @@ function createResumePdfService(overrides = {}) {
           document.fonts
             ? Promise.race([
                 document.fonts.ready,
-                new Promise((resolve) => setTimeout(resolve, 2000)),
+                new Promise((resolve) => setTimeout(resolve, 3500)),
               ])
             : Promise.resolve()
         )
