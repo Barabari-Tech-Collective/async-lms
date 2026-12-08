@@ -3,20 +3,60 @@ const { mock, test } = require('node:test');
 
 const pool = {};
 require.cache[require.resolve('../config/pg')] = { exports: pool };
-require.cache[require.resolve('../config/googleMeet')] = { loaded: true, exports: {} };
-require.cache[require.resolve('../services/meetQueue.service')] = { loaded: true, exports: {} };
-require.cache[require.resolve('../services/meetJob.service')] = {
-  loaded: true, exports: { getDueMeetJobs: async () => [] },
+require.cache[require.resolve('../config/googleMeet')] = {
+  loaded: true,
+  exports: { getGoogleMeetConfig() { throw new Error('Meet credentials are missing'); } },
 };
+require.cache[require.resolve('../services/meetQueue.service')] = { loaded: true, exports: {} };
+const meetJobs = require('../services/meetJob.service');
+let processJob;
 require.cache[require.resolve('bullmq')] = {
-  loaded: true, exports: { Worker: class { on() {} } },
+  loaded: true, exports: { Worker: class {
+    constructor(_queue, processor) { processJob = processor; }
+    on() {}
+  } },
 };
 
 const interval = mock.method(global, 'setInterval', () => {});
+pool.query = async () => ({ rows: [] });
 const { endMeetSpace, syncMeetSessions } = require('../meet-worker');
 interval.mock.restore();
 const { GoogleMeetError } = require('../services/googleMeet.service');
 const controller = require('../controllers/class.controller');
+
+test('recovery scans for stale jobs of any operation and terminal setup failure updates the class', async () => {
+  const claimToken = '2026-12-08 10:00:00.000001+00';
+  const job = { id: 'job', class_id: 'class', operation: 'create_meet_space', state: 'running', attempt_count: 2 };
+  const claimed = { ...job, claim_token: claimToken };
+  const statements = [];
+  pool.query = async (sql, params) => {
+    statements.push({ sql, params });
+    if (sql.includes('ORDER BY available_at')) return { rows: [job] };
+    if (sql.includes('SELECT * FROM meet_jobs WHERE id')) return { rows: [job] };
+    if (sql.includes('RETURNING *, started_at::text AS claim_token')) return { rows: [claimed] };
+    if (sql.includes('updated_at = NOW()') && sql.startsWith('UPDATE meet_jobs')) return { rowCount: 1 };
+    if (sql.startsWith('WITH failed_job')) return { rowCount: 1 };
+    assert.fail(`Unexpected recovery query: ${sql}`);
+  };
+
+  assert.deepEqual(await meetJobs.getDueMeetJobs(), [job]);
+  assert.equal(await meetJobs.heartbeatMeetJob(claimed), true);
+  await assert.rejects(
+    processJob({ data: { meetJobId: job.id }, opts: { attempts: 3 } }),
+    /Meet credentials are missing/,
+  );
+  const scan = statements.find(({ sql }) => sql.includes('ORDER BY available_at'));
+  const claim = statements.find(({ sql }) => sql.includes('AS claim_token'));
+  for (const { sql } of [scan, claim]) {
+    assert.match(sql, /state = 'running' AND updated_at < NOW\(\) - INTERVAL '5 minutes'/);
+    assert.doesNotMatch(sql, /sync_calendar_event/);
+  }
+  assert.deepEqual(statements[1].params, [job.id, claimToken]);
+  const failure = statements.at(-1);
+  assert.equal(failure.params[2], claimToken);
+  assert.match(failure.sql, /SET status = 'failed'/);
+  assert.match(failure.sql, /j\.operation = 'create_meet_space' AND c\.status = 'creating'/);
+});
 
 test('parallel classes sync their own Meet records and resume after a partial sync', async (t) => {
   const schedule = {

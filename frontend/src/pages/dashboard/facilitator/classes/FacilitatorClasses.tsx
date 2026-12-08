@@ -1905,7 +1905,9 @@ function ClassAttendance({
               role='alert'
               className='rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700'
             >
-              Class processing failed. Attendance is unavailable.
+              {activeItem.actualEndAt
+                ? 'Class processing failed. Attendance is unavailable.'
+                : 'Google Meet setup failed. This class is unavailable.'}
             </p>
           )}
           {status === 'ended' && report.isFetching && (

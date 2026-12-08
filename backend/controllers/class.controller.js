@@ -6,6 +6,7 @@ const { createMeetJob } = require('../services/meetJob.service');
 const {
   createClass,
   listClassAudience,
+  listClassStudents,
   updateClass,
   getJoinState,
   getFacilitatorJoinState,
@@ -365,40 +366,19 @@ exports.listClasses = async (req, res) => {
 
 exports.listClassStudents = async (req, res) => {
   try {
-    requireUuid(req.query.subjectId, 'subjectId');
     const { page, limit, offset } = getPagination(req, 50);
-    const search = String(req.query.search || '').trim();
-    const params = [req.query.subjectId];
-    let facilitatorClause = '';
-    if (!isAdmin(req)) {
-      params.push(req.user.id);
-      facilitatorClause = `AND EXISTS (
-        SELECT 1
-          FROM facilitator_subjects fs
-         WHERE fs.subject_id = us.subject_id
-           AND fs.facilitator_id = $${params.length}
-           AND fs.is_deleted = false
-      )`;
-    }
-    params.push(`%${search}%`, limit, offset);
-    const searchIndex = params.length - 2;
-    const result = await pool.query(
-      `SELECT u.id, u.full_name, u.email,
-              COUNT(*) OVER ()::int AS total_count
-         FROM users u
-         JOIN user_subjects us ON us.user_id = u.id
-        WHERE us.subject_id = $1
-          AND u.deleted_at IS NULL
-          AND (u.full_name ILIKE $${searchIndex} OR u.email ILIKE $${searchIndex})
-          ${facilitatorClause}
-        ORDER BY u.full_name, u.id
-        LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params,
-    );
-    const totalCount = result.rows[0]?.total_count || 0;
+    const students = await listClassStudents({
+      subjectId: req.query.subjectId,
+      facilitatorId: req.user.id,
+      isAdmin: isAdmin(req),
+      search: String(req.query.search || '').trim(),
+      limit,
+      offset,
+    });
+    const totalCount = students[0]?.total_count || 0;
     return res.json({
       success: true,
-      data: result.rows.map(({ id, full_name, email }) => ({
+      data: students.map(({ id, full_name, email }) => ({
         studentId: id,
         fullName: full_name,
         email,
@@ -665,7 +645,7 @@ exports.sync = async (req, res) => {
     if (!result.rowCount) return res.status(404).json({ message: 'Class was not found' });
     const row = result.rows[0];
     if (!isAdmin(req) && row.facilitator_id !== req.user.id) return res.status(403).json({ message: 'You do not own this class' });
-    if (!['sync_pending', 'failed'].includes(row.status)) {
+    if (!row.actual_end_at || !['sync_pending', 'failed'].includes(row.status)) {
       return res.status(409).json({
         message: row.status === 'ended'
           ? 'Attendance is already completed and cannot be resynchronized'

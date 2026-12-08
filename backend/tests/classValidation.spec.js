@@ -39,6 +39,30 @@ const VALID_STUDENT = '22222222-2222-4222-8222-222222222222';
 const VALID_FACILITATOR = '33333333-3333-4333-8333-333333333333';
 const VALID_COLLEGE = '66666666-6666-4666-8666-666666666666';
 
+test('student lookup applies the same facilitator college scope as audience selection', async () => {
+  const audit = [];
+  const { service, restore } = loadClassServiceWithPoolMock({
+    async query(sql, params) {
+      audit.push({ sql, params });
+      return { rowCount: 1, rows: [{ id: VALID_SUBJECT, college_id: VALID_COLLEGE, count: 1, batch: null }] };
+    },
+  });
+  const scope = { subjectId: VALID_SUBJECT, facilitatorId: VALID_FACILITATOR, isAdmin: false };
+  try {
+    await service.listClassAudience(scope);
+    await service.listClassStudents({ ...scope, search: 'student', limit: 20, offset: 0 });
+    assert.equal(audit.filter(({ sql }) => sql.includes('FROM facilitator_subjects')).length, 2);
+    const scopedQueries = audit.filter(({ sql }) => sql.includes('FROM facilitator_colleges'));
+    assert.equal(scopedQueries.length, 2);
+    for (const { sql, params } of scopedQueries) {
+      assert.match(sql, /fc\.facilitator_id = \$3 AND fc\.college_id = c\.id AND fc\.is_deleted = false/);
+      assert.deepEqual(params.slice(0, 3), [VALID_SUBJECT, false, VALID_FACILITATOR]);
+    }
+  } finally {
+    restore();
+  }
+});
+
 test('class validators reject empty title, invalid schedule, past start, and blank numeric fields', () => {
   const { service, restore } = loadClassServiceWithPoolMock({});
   try {

@@ -8,6 +8,7 @@ const recordings = require('../controllers/classRecording.controller');
 const meetActionLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 30,
+  keyGenerator: (req) => String(req.user.id),
   standardHeaders: true,
   legacyHeaders: false,
   message: { message: 'Too many Meet actions, please try again later.' },

@@ -2,7 +2,7 @@ const dns = require('dns');
 if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
-const { Pool } = require('pg');
+const { Client, Pool } = require('pg');
 const MIGRATION_ADVISORY_LOCK_KEY = 738491;
 
 let dbHost = (process.env.PGHOST || '').trim();
@@ -46,20 +46,38 @@ const poolConfig = connectionString
 
 const pool = new Pool(poolConfig);
 
+function directNeonHost(host) {
+  return /\.neon\.tech$/i.test(host) ? host.replace(/^([^.]+)-pooler(?=\.)/i, '$1') : host;
+}
+
+function migrationConnectionConfig() {
+  const config = { ...poolConfig, statement_timeout: 120000, query_timeout: 120000 };
+  if (config.host) {
+    config.host = directNeonHost(config.host);
+  } else if (config.connectionString?.includes('.neon.tech')) {
+    const url = new URL(config.connectionString);
+    url.hostname = directNeonHost(url.hostname);
+    const hostOverride = url.searchParams.get('host');
+    if (hostOverride) url.searchParams.set('host', directNeonHost(hostOverride));
+    config.connectionString = url.toString();
+  }
+  return config;
+}
+
 pool.on('error', (err, client) => {
   console.error('Unexpected error on idle client', err);
 });
 
 (async () => {
   let client;
-  let migrationLockAcquired = false;
   try {
-    client = await pool.connect();
+    // The migration lock belongs to this dedicated Postgres session until it closes.
+    client = new Client(migrationConnectionConfig());
+    client.on('error', (error) => console.error('[Migration] Connection error:', error.message));
+    await client.connect();
     await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
-    migrationLockAcquired = true;
-    // Accessing the host from the pool's own options
-    const connectedHost = pool.options.host;
-    const connectedDb = pool.options.database;
+    const connectedHost = client.host;
+    const connectedDb = client.database;
 
     console.log(`✅ Database connected to host: ${connectedHost}`);
     console.log(`📁 Target database: ${connectedDb}`);
@@ -1025,12 +1043,21 @@ pool.on('error', (err, client) => {
           ON meet_jobs(state, available_at);
         CREATE INDEX IF NOT EXISTS idx_meet_jobs_class
           ON meet_jobs(class_id);
+        CREATE INDEX IF NOT EXISTS idx_meet_jobs_running_updated_at
+          ON meet_jobs(updated_at) WHERE state = 'running';
 
         ALTER TABLE meet_jobs DROP CONSTRAINT IF EXISTS meet_jobs_operation_check;
         ALTER TABLE meet_jobs ADD CONSTRAINT meet_jobs_operation_check CHECK (operation IN (
           'create_meet_space', 'end_meet_space', 'sync_meet_sessions',
           'calculate_attendance', 'cleanup_memberships', 'sync_recordings', 'sync_calendar_event'
         ));
+        UPDATE classes c SET status = 'failed', updated_at = NOW()
+         WHERE c.status = 'creating'
+           AND EXISTS (
+             SELECT 1 FROM meet_jobs j
+              WHERE j.idempotency_key = 'class:' || c.id || ':create-meet-space'
+                AND j.operation = 'create_meet_space' AND j.state = 'failed'
+           );
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_id UUID REFERENCES colleges(id) ON DELETE SET NULL;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_all_colleges BOOLEAN NOT NULL DEFAULT false;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_batch TEXT;
@@ -1093,13 +1120,12 @@ pool.on('error', (err, client) => {
     `).catch((err) => console.warn('[Migration] Course update notification sync notice:', err.message));
 
   } catch (error) {
-    console.log('❌ Database connection Failed: ', error);
+    console.error('[Migration] Startup migrations failed:', error);
   } finally {
     if (client) {
-      if (migrationLockAcquired) {
-        await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
-      }
-      client.release();
+      await client.end().catch((error) => {
+        console.error('[Migration] Failed to close migration connection:', error.message);
+      });
     }
   }
 })();

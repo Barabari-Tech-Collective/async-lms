@@ -149,7 +149,7 @@ async function verifySubjectAccess(client, facilitatorId, subjectId, isAdmin) {
   return subject.rows[0];
 }
 
-async function getEligibleStudents(client, subjectId, studentIds) {
+async function getEligibleStudents(client, subjectId, studentIds, facilitatorId, isAdmin) {
   const ids = normalizeIds(studentIds);
   if (!ids.length || ids.some((id) => !isUuid(id))) {
     throw createHttpError(
@@ -158,29 +158,25 @@ async function getEligibleStudents(client, subjectId, studentIds) {
       'subjectId',
     );
   }
+  await verifySubjectAccess(client, facilitatorId, subjectId, isAdmin);
   const result = await client.query(
-    `SELECT u.id, u.full_name
-     FROM users u
-     JOIN user_subjects us ON us.user_id = u.id
-    WHERE u.id = ANY($1::uuid[])
-      AND us.subject_id = $2
-      AND u.deleted_at IS NULL`,
-    [ids, subjectId],
+    `SELECT DISTINCT id FROM (${audienceQuery}) audience WHERE id = ANY($4::uuid[])`,
+    [subjectId, isAdmin, facilitatorId, ids],
   );
   const found = new Set(result.rows.map((row) => row.id));
   const invalid = ids.filter((id) => !found.has(id));
   if (invalid.length) {
     throw createHttpError(
       400,
-      'Every selected student must be active and enrolled in the selected course.',
-      'subjectId',
+      'Every selected student must belong to the eligible course and college audience.',
+      'studentIds',
     );
   }
   return result.rows;
 }
 
 const audienceQuery = `
-  SELECT DISTINCT u.id, c.id AS college_id, c.name AS college_name,
+  SELECT DISTINCT u.id, u.full_name, u.email, c.id AS college_id, c.name AS college_name,
          COALESCE(NULLIF(BTRIM(sp.expected_graduation_year::text), ''), sp.year::text) AS batch
     FROM user_subjects us
     JOIN users u ON u.id = us.user_id
@@ -193,6 +189,19 @@ const audienceQuery = `
        SELECT 1 FROM facilitator_colleges fc
         WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
      ))`;
+
+async function listClassStudents({ facilitatorId, isAdmin, subjectId, search, limit, offset }) {
+  requireUuid(subjectId, 'subjectId');
+  await verifySubjectAccess(pool, facilitatorId, subjectId, isAdmin);
+  const { rows } = await pool.query(
+    `SELECT id, full_name, email, COUNT(*) OVER ()::int AS total_count
+       FROM (SELECT DISTINCT id, full_name, email FROM (${audienceQuery}) audience) students
+      WHERE full_name ILIKE $4 OR email ILIKE $4
+      ORDER BY full_name, id LIMIT $5 OFFSET $6`,
+    [subjectId, isAdmin, facilitatorId, `%${search}%`, limit, offset],
+  );
+  return rows;
+}
 
 async function listClassAudience({ facilitatorId, isAdmin, subjectId }) {
   requireUuid(subjectId, 'subjectId');
@@ -452,7 +461,7 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       });
     }
     if (audience || selectedIds) {
-      const students = audience?.students ?? await getEligibleStudents(client, subjectId, selectedIds);
+      const students = audience?.students ?? await getEligibleStudents(client, subjectId, selectedIds, facilitatorId, isAdmin);
       const studentIds = students.map((student) => student.id);
       await client.query(
         `WITH removed AS (
@@ -587,6 +596,7 @@ module.exports = {
   FACILITATOR_PRESTART_MINUTES,
   createClass,
   listClassAudience,
+  listClassStudents,
   updateClass,
   validateTitle,
   validateSchedule,

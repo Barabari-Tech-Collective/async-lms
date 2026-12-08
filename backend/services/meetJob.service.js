@@ -1,5 +1,7 @@
 const pool = require('../config/pg');
 
+const staleRunningJob = "state = 'running' AND updated_at < NOW() - INTERVAL '5 minutes'";
+
 async function createMeetJob({
   classId = null,
   operation,
@@ -37,7 +39,7 @@ async function createMeetJob({
          WHEN meet_jobs.state IN ('succeeded', 'failed') THEN NULL
          ELSE meet_jobs.error_summary
        END,
-       updated_at = NOW()
+       updated_at = CASE WHEN meet_jobs.state = 'running' THEN meet_jobs.updated_at ELSE NOW() END
      RETURNING *`,
     [classId, operation, idempotencyKey, availableAt],
   );
@@ -49,8 +51,7 @@ async function getDueMeetJobs(limit = 50) {
     `SELECT *
        FROM meet_jobs
       WHERE (state IN ('pending', 'retrying') AND available_at <= NOW())
-         OR (operation = 'sync_calendar_event' AND state = 'running'
-             AND started_at < NOW() - INTERVAL '5 minutes')
+         OR (${staleRunningJob})
       ORDER BY available_at, id
       LIMIT $1`,
     [limit],
@@ -68,13 +69,12 @@ async function claimMeetJob(id) {
     `UPDATE meet_jobs
         SET state = 'running',
             attempt_count = attempt_count + 1,
-            started_at = NOW(),
+            started_at = clock_timestamp(),
             updated_at = NOW()
       WHERE id = $1
         AND ((state IN ('pending', 'retrying') AND available_at <= NOW())
-          OR (operation = 'sync_calendar_event' AND state = 'running'
-              AND started_at < NOW() - INTERVAL '5 minutes'))
-      RETURNING *`,
+          OR (${staleRunningJob}))
+      RETURNING *, started_at::text AS claim_token`,
     [id],
   );
   return result.rows[0] || null;
@@ -88,39 +88,55 @@ async function getMeetJobAvailability(id) {
   return result.rows[0] || null;
 }
 
-async function markMeetJobSucceeded(id) {
+async function heartbeatMeetJob(job) {
+  const result = await pool.query(
+    `UPDATE meet_jobs SET updated_at = NOW()
+      WHERE id = $1 AND state = 'running' AND started_at = $2::timestamptz`,
+    [job.id, job.claim_token],
+  );
+  return result.rowCount > 0;
+}
+
+async function markMeetJobSucceeded(job) {
   await pool.query(
     `UPDATE meet_jobs
         SET state = 'succeeded',
             completed_at = NOW(),
             updated_at = NOW(),
             error_summary = NULL
-      WHERE id = $1`,
-    [id],
+      WHERE id = $1 AND state = 'running' AND started_at = $2::timestamptz`,
+    [job.id, job.claim_token],
   );
 }
 
-async function markMeetJobRetrying(id, error, delayMs) {
+async function markMeetJobRetrying(job, error, delayMs) {
   await pool.query(
     `UPDATE meet_jobs
         SET state = 'retrying',
             available_at = NOW() + ($2 * INTERVAL '1 millisecond'),
             updated_at = NOW(),
             error_summary = $3
-      WHERE id = $1`,
-    [id, delayMs, formatError(error)],
+      WHERE id = $1 AND state = 'running' AND started_at = $4::timestamptz`,
+    [job.id, delayMs, formatError(error), job.claim_token],
   );
 }
 
-async function markMeetJobFailed(id, error) {
+async function markMeetJobFailed(job, error) {
   await pool.query(
-    `UPDATE meet_jobs
+    `WITH failed_job AS (
+       UPDATE meet_jobs
         SET state = 'failed',
             completed_at = NOW(),
             updated_at = NOW(),
             error_summary = $2
-      WHERE id = $1`,
-    [id, formatError(error)],
+        WHERE id = $1 AND state = 'running' AND started_at = $3::timestamptz
+        RETURNING class_id, operation
+     )
+     UPDATE classes c SET status = 'failed', updated_at = NOW()
+       FROM failed_job j WHERE c.id = j.class_id
+        AND ((j.operation = 'create_meet_space' AND c.status = 'creating')
+          OR (j.operation = 'sync_meet_sessions' AND c.status IN ('sync_pending', 'processing')))`,
+    [job.id, formatError(error), job.claim_token],
   );
 }
 
@@ -133,6 +149,7 @@ module.exports = {
   getDueMeetJobs,
   getMeetJob,
   claimMeetJob,
+  heartbeatMeetJob,
   getMeetJobAvailability,
   markMeetJobSucceeded,
   markMeetJobRetrying,

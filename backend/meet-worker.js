@@ -12,6 +12,7 @@ const {
   getMeetJob,
   getMeetJobAvailability,
   claimMeetJob,
+  heartbeatMeetJob,
   markMeetJobSucceeded,
   markMeetJobRetrying,
   markMeetJobFailed,
@@ -101,9 +102,16 @@ async function processMeetJob(job) {
     throw new Error(`Meet job ${meetJob.id} cannot be claimed from state ${current.state}`);
   }
 
+  const heartbeat = setInterval(() => {
+    void heartbeatMeetJob(claimedJob).then((ownsJob) => {
+      if (!ownsJob) clearInterval(heartbeat);
+    }).catch((error) => {
+      console.error(`[meet-worker] heartbeat failed for job=${claimedJob.id}: ${error.message}`);
+    });
+  }, 30_000);
   try {
     await executeOperation(claimedJob);
-    await markMeetJobSucceeded(claimedJob.id);
+    await markMeetJobSucceeded(claimedJob);
   } catch (error) {
     const retryable =
       (error instanceof GoogleMeetError && error.retryable) ||
@@ -113,7 +121,7 @@ async function processMeetJob(job) {
       const delays = [3, 5, 10, 10];
       const delay = delays[claimedJob.attempt_count - 1];
       if (retryable && delay) {
-        await markMeetJobRetrying(claimedJob.id, error, delay * 60 * 1000);
+        await markMeetJobRetrying(claimedJob, error, delay * 60 * 1000);
         return;
       }
       await pool.query(
@@ -122,7 +130,7 @@ async function processMeetJob(job) {
            ELSE $2 END, recording_checked_at = NOW() WHERE id = $1`,
         [claimedJob.class_id, error.noRecording ? 'not_found' : 'failed'],
       );
-      await markMeetJobFailed(claimedJob.id, recordingFailureCode(error));
+      await markMeetJobFailed(claimedJob, recordingFailureCode(error));
       return;
     }
     const retryDelay = Math.min(
@@ -132,22 +140,22 @@ async function processMeetJob(job) {
 
     if (claimedJob.operation === 'sync_calendar_event') {
       if (retryable && claimedJob.attempt_count < 3) {
-        await markMeetJobRetrying(claimedJob.id, error, retryDelay);
+        await markMeetJobRetrying(claimedJob, error, retryDelay);
         return;
       }
       await markCalendarSyncFailed(claimedJob);
-      await markMeetJobFailed(claimedJob.id, error);
+      await markMeetJobFailed(claimedJob, error);
       return;
     }
 
-    if (retryable && job.attemptsMade + 1 < job.opts.attempts) {
-      await markMeetJobRetrying(claimedJob.id, error, retryDelay);
+    if (retryable && claimedJob.attempt_count < (job.opts.attempts || 3)) {
+      await markMeetJobRetrying(claimedJob, error, retryDelay);
       throw error;
     }
 
     if (claimedJob.operation === 'sync_meet_sessions' && error.noConferenceRecord) {
       await finalizeNoConferenceAttendance(claimedJob.class_id);
-      await markMeetJobSucceeded(claimedJob.id);
+      await markMeetJobSucceeded(claimedJob);
       console.info(JSON.stringify({
         component: 'meet-worker',
         operation: 'sync_meet_sessions',
@@ -157,16 +165,10 @@ async function processMeetJob(job) {
       return;
     }
 
-    await markMeetJobFailed(claimedJob.id, error);
-    if (claimedJob.operation === 'sync_meet_sessions') {
-      await pool.query(
-        `UPDATE classes
-            SET status = 'failed', updated_at = NOW()
-          WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
-        [claimedJob.class_id],
-      );
-    }
+    await markMeetJobFailed(claimedJob, error);
     throw error;
+  } finally {
+    clearInterval(heartbeat);
   }
 }
 
@@ -703,13 +705,23 @@ function startMeetWorker() {
     console.error(`[meet-worker] worker error: ${error.message}`);
   });
 
-  process.on('SIGTERM', async () => {
+  let shuttingDown = false;
+  async function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     clearInterval(recoveryInterval);
-    await worker.close();
-    await redisConnection.quit();
-    await pool.end();
-    process.exit(0);
-  });
+    try {
+      await worker.close();
+      await redisConnection.quit();
+      await pool.end();
+      process.exit(0);
+    } catch (error) {
+      console.error(`[meet-worker] shutdown failed: ${error.message}`);
+      process.exit(1);
+    }
+  }
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
   console.log(
     `[meet-worker] listening on ${MEET_QUEUE_NAME} with concurrency=${WORKER_CONCURRENCY}`,
