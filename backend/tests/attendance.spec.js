@@ -38,7 +38,7 @@ test('calculateAttendanceMetrics merges overlapping sessions', () => {
   assert.deepEqual(result[0], {
     studentId: 'student-1',
     attendedMinutes: 70,
-    attendancePercentage: 77.78,
+    attendancePercentage: 100,
     attendanceStatus: 'present',
   });
 });
@@ -65,13 +65,23 @@ test('calculateAttendanceMetrics applies the configured attendance threshold', (
     [{
       matched_student_id: 'student-1',
       joined_at: '2026-01-01T10:00:00.000Z',
-      left_at: '2026-01-01T11:03:00.000Z',
+      left_at: '2026-01-01T10:42:00.000Z',
     }],
   );
 
-  assert.equal(result[0].attendedMinutes, 63);
+  assert.equal(result[0].attendedMinutes, 42);
   assert.equal(result[0].attendancePercentage, 70);
   assert.equal(result[0].attendanceStatus, 'present');
+});
+
+test('attendance for the entire planned class stays at 100% when End is clicked late', () => {
+  const [result] = calculateAttendanceMetrics(classRow(), [{ student_id: 'student-1' }], [{
+    matched_student_id: 'student-1',
+    joined_at: '2026-01-01T10:00:00Z',
+    left_at: '2026-01-01T11:00:00Z',
+  }]);
+  assert.equal(result.attendancePercentage, 100);
+  assert.equal(result.attendanceStatus, 'present');
 });
 
 test('missing conference data produces a retryable error', () => {

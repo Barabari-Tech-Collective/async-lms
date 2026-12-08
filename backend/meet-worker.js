@@ -23,7 +23,9 @@ const {
 } = require('./services/attendance.service');
 const pool = require('./config/pg');
 const { normalizeMeetUserId } = require('./utils/meetIdentity');
-const { syncRecordings, selectConferenceRecord, getMeetingCode } = require('./services/meetArtifacts.service');
+const {
+  syncRecordings, selectConferenceRecord, listOverlappingConferenceRecords, getMeetingCode,
+} = require('./services/meetArtifacts.service');
 const { recordingFailureCode } = require('./services/recordingDiagnostics');
 const { queueCalendarSync, syncCalendarEvent, markCalendarSyncFailed } = require('./services/googleCalendar.service');
 
@@ -311,7 +313,8 @@ async function createMeetSpace(meetJob, service) {
 async function endMeetSpace(meetJob, service) {
   const startedAt = Date.now();
   const result = await pool.query(
-    'SELECT status, meet_space_name FROM classes WHERE id = $1',
+    `SELECT status, meet_space_name, NOW() < scheduled_start_at AS before_start
+       FROM classes WHERE id = $1`,
     [meetJob.class_id],
   );
   if (!result.rowCount) throw new Error(`Class ${meetJob.class_id} was not found`);
@@ -331,6 +334,9 @@ async function endMeetSpace(meetJob, service) {
       status: result.rows[0].status,
     }));
     return;
+  }
+  if (result.rows[0].before_start) {
+    throw new Error(`Class ${meetJob.class_id} cannot be ended before its scheduled start`);
   }
 
   try {
@@ -391,11 +397,13 @@ async function syncMeetSessions(meetJob, service) {
     [meetJob.class_id],
   );
   if (!result.rowCount) throw new Error(`Class ${meetJob.class_id} was not found`);
-  if (!result.rows[0].meet_space_name || !result.rows[0].meet_uri) {
+  const classRow = result.rows[0];
+  if (classRow.status === 'ended') return;
+  if (!classRow.meet_space_name || !classRow.meet_uri) {
     throw new Error(`Class ${meetJob.class_id} has no Meet space`);
   }
 
-  const meetingCode = getMeetingCode(result.rows[0].meet_uri);
+  const meetingCode = getMeetingCode(classRow.meet_uri);
   if (!meetingCode) {
     throw new Error(`Class ${meetJob.class_id} has no usable Meet code`);
   }
@@ -406,8 +414,8 @@ async function syncMeetSessions(meetJob, service) {
   logTiming('sync_meet_sessions', meetJob.class_id, 'conference_records', startedAt, {
     count: conferenceRecords.length,
   });
-  const selected = selectConferenceRecord(conferenceRecords, result.rows[0]);
-  if (!selected) {
+  const overlappingRecords = listOverlappingConferenceRecords(conferenceRecords, classRow);
+  if (!overlappingRecords.length) {
     const error = createConferenceNotReadyError(meetJob.class_id);
     const meetError = new GoogleMeetError(error.message, { retryable: error.retryable });
     meetError.noConferenceRecord = Boolean(error.noConferenceRecord);
@@ -415,38 +423,31 @@ async function syncMeetSessions(meetJob, service) {
   }
   const processingResult = await pool.query(
     `UPDATE classes SET status = 'processing', updated_at = NOW()
-      WHERE id = $1 AND status IN ('sync_pending', 'failed')`,
+      WHERE id = $1 AND status IN ('sync_pending', 'failed', 'processing')`,
     [meetJob.class_id],
   );
   if (!processingResult.rowCount) {
     throw new Error(`Class ${meetJob.class_id} is no longer eligible for attendance synchronization`);
   }
-  if (conferenceRecords.length > 1) {
-    console.warn(`[meet-worker] Multiple conference records matched class ${meetJob.class_id}; selected ${selected.name}`);
+  if (!classRow.conference_record_name) {
+    const primary = selectConferenceRecord(overlappingRecords, classRow);
+    await pool.query(
+      `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2), updated_at = NOW()
+         WHERE id = $1`,
+      [meetJob.class_id, primary.name],
+    );
   }
-  const { rows: [savedConference] } = await pool.query(
-    `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2), updated_at = NOW()
-       WHERE id = $1 RETURNING conference_record_name`,
-    [meetJob.class_id, selected.name],
-  );
-  if (savedConference.conference_record_name !== selected.name) {
-    selected.name = savedConference.conference_record_name;
-  }
-  const participants = await service.listParticipants(selected.name);
-  logTiming('sync_meet_sessions', meetJob.class_id, 'participants', startedAt, {
-    count: participants.length,
-  });
   const participantSessionStartedAt = Date.now();
-  await mapWithConcurrency(
-    participants,
-    PARTICIPANT_SESSION_CONCURRENCY,
-    async (participant) => {
-      const participantSessions = await service.listParticipantSessions(participant.name);
-      await saveMeetSessions(meetJob.class_id, selected, participant, participantSessions);
-    },
-  );
+  for (const record of overlappingRecords) {
+    const participants = await service.listParticipants(record.name);
+    await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
+      const sessions = await service.listParticipantSessions(participant.name);
+      await saveMeetSessions(meetJob.class_id, record, participant, sessions);
+    });
+  }
   logTiming('sync_meet_sessions', meetJob.class_id, 'participant_sessions', participantSessionStartedAt, {
     concurrency: PARTICIPANT_SESSION_CONCURRENCY,
+    conferences: overlappingRecords.length,
   });
   await calculateAttendance(meetJob.class_id);
   logTiming('sync_meet_sessions', meetJob.class_id, 'attendance_calculated', startedAt);
@@ -456,7 +457,6 @@ async function syncMeetSessions(meetJob, service) {
     [meetJob.class_id],
   );
   logTiming('sync_meet_sessions', meetJob.class_id, 'total', startedAt);
-  return selected;
 }
 
 function getParticipantDisplayName(participant) {
@@ -495,7 +495,8 @@ async function saveMeetSessions(classId, conferenceRecord, participant, sessions
   const placeholders = [];
   for (const session of validSessions) {
     const joinedAt = new Date(session.startTime);
-    const leftAt = session.endTime ? new Date(session.endTime) : null;
+    const endTime = session.endTime || conferenceRecord.endTime || conferenceRecord.end_time;
+    const leftAt = endTime ? new Date(endTime) : null;
     if (Number.isNaN(joinedAt.getTime()) || (leftAt && Number.isNaN(leftAt.getTime()))) {
       throw new Error(`Invalid participant session timestamps for ${session.name}`);
     }
@@ -663,11 +664,6 @@ function isTransientInfrastructureError(error) {
   ].includes(error?.code);
 }
 
-const worker = new Worker(MEET_QUEUE_NAME, processMeetJob, {
-  connection: redisConnection,
-  concurrency: WORKER_CONCURRENCY,
-});
-
 async function recoverDueMeetJobs() {
   try {
     const jobs = await getDueMeetJobs();
@@ -685,31 +681,41 @@ async function recoverDueMeetJobs() {
   }
 }
 
-const recoveryInterval = setInterval(recoverDueMeetJobs, 10 * 1000);
-recoverDueMeetJobs();
+function startMeetWorker() {
+  const worker = new Worker(MEET_QUEUE_NAME, processMeetJob, {
+    connection: redisConnection,
+    concurrency: WORKER_CONCURRENCY,
+  });
+  const recoveryInterval = setInterval(recoverDueMeetJobs, 10 * 1000);
+  recoverDueMeetJobs();
 
-worker.on('completed', (job) => {
-  console.log(`[meet-worker] completed job=${job.id} operation=${job.name}`);
-});
+  worker.on('completed', (job) => {
+    console.log(`[meet-worker] completed job=${job.id} operation=${job.name}`);
+  });
 
-worker.on('failed', (job, error) => {
-  console.error(
-    `[meet-worker] failed job=${job?.id || 'unknown'} operation=${job?.name || 'unknown'}: ${error.message}`,
+  worker.on('failed', (job, error) => {
+    console.error(
+      `[meet-worker] failed job=${job?.id || 'unknown'} operation=${job?.name || 'unknown'}: ${error.message}`,
+    );
+  });
+
+  worker.on('error', (error) => {
+    console.error(`[meet-worker] worker error: ${error.message}`);
+  });
+
+  process.on('SIGTERM', async () => {
+    clearInterval(recoveryInterval);
+    await worker.close();
+    await redisConnection.quit();
+    await pool.end();
+    process.exit(0);
+  });
+
+  console.log(
+    `[meet-worker] listening on ${MEET_QUEUE_NAME} with concurrency=${WORKER_CONCURRENCY}`,
   );
-});
+}
 
-worker.on('error', (error) => {
-  console.error(`[meet-worker] worker error: ${error.message}`);
-});
+startMeetWorker();
 
-process.on('SIGTERM', async () => {
-  clearInterval(recoveryInterval);
-  await worker.close();
-  await redisConnection.quit();
-  await pool.end();
-  process.exit(0);
-});
-
-console.log(
-  `[meet-worker] listening on ${MEET_QUEUE_NAME} with concurrency=${WORKER_CONCURRENCY}`,
-);
+module.exports = { syncMeetSessions, endMeetSpace };

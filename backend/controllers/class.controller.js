@@ -626,6 +626,9 @@ exports.end = async (req, res) => {
         return res.json({ success: true, data: safeClass(row), message: 'Class is already ending or ended' });
       }
       if (!['scheduled', 'active', 'ending'].includes(row.status)) throw Object.assign(new Error('Class cannot be ended in its current state'), { status: 409 });
+      if (Date.now() < new Date(row.scheduled_start_at).getTime()) {
+        throw Object.assign(new Error('Class cannot be ended before its scheduled start'), { status: 409 });
+      }
       await client.query(`UPDATE classes SET status = 'ending', updated_at = NOW() WHERE id = $1`, [req.params.id]);
       job = await createMeetJob({
         client,
@@ -672,9 +675,7 @@ exports.sync = async (req, res) => {
     const job = await createMeetJob({
       classId: req.params.id,
       operation: 'sync_meet_sessions',
-      idempotencyKey: row.status === 'failed'
-        ? `class:${req.params.id}:sync-meet-sessions:retry:${Date.now()}`
-        : `class:${req.params.id}:sync-meet-sessions`,
+      idempotencyKey: `class:${req.params.id}:sync-meet-sessions`,
     });
     await enqueueMeetJob(job);
     console.info(JSON.stringify({

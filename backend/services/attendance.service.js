@@ -4,8 +4,8 @@ function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
   const graceEnd = plannedEnd + Number(classRow.grace_period_minutes || 0) * 60000;
   const actualEnd = new Date(classRow.actual_end_at).getTime();
   const windowEnd = Math.min(actualEnd, graceEnd);
-  const durationMinutes = Math.max((windowEnd - windowStart) / 60000, 0);
-  if (!durationMinutes) {
+  const durationMs = plannedEnd - windowStart;
+  if (!(durationMs > 0) || !(windowEnd > windowStart)) {
     if (sessionRows.length === 0) {
       return rosterRows.map((student) => ({
         studentId: student.student_id,
@@ -49,7 +49,7 @@ function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
     if (current) totalMs += current[1] - current[0];
 
     const minutes = Number((totalMs / 60000).toFixed(2));
-    const percentage = Number(Math.min((minutes / durationMinutes) * 100, 100).toFixed(2));
+    const percentage = Number(Math.min((totalMs / durationMs) * 100, 100).toFixed(2));
     return {
       studentId: student.student_id,
       attendedMinutes: minutes,

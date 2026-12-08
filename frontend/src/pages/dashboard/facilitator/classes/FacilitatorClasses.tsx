@@ -114,8 +114,9 @@ const statusLabels: Record<string, string> = {
 };
 const statusLabel = (status: string) =>
   statusLabels[status] ?? status.replaceAll('_', ' ');
-const canEnd = (status: string) =>
-  ['scheduled', 'active', 'ending'].includes(status);
+const canEnd = (item: Pick<UpcomingClass, 'status' | 'scheduledStartAt'>) =>
+  ['scheduled', 'active', 'ending'].includes(item.status) &&
+  Date.now() >= Date.parse(item.scheduledStartAt);
 const canEdit = (
   item: Pick<UpcomingClass, 'status' | 'scheduledStartAt'>,
   nowMs = Date.now(),
@@ -1716,7 +1717,7 @@ function ClassAttendance({
                 <span>Edit details</span>
               </Button>
             )}
-            {canEnd(status) && (
+            {canEnd(activeItem) && (
               <Button
                 className='rounded-xl bg-yellow-400 text-[#1e2653] hover:bg-yellow-300 h-10 px-4 font-semibold'
                 onClick={() => onEnd(current ?? item)}
@@ -2314,7 +2315,7 @@ export default function FacilitatorClasses() {
                   item,
                   classes.dataUpdatedAt || Date.now(),
                 );
-                const showEndAction = canEnd(item.status);
+                const showEndAction = canEnd(item);
                 const hasMoreActions = showEditAction || showEndAction;
 
                 return (

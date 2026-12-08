@@ -58,18 +58,15 @@ async function syncRecordings(meetJob, service) {
   await pool.query("UPDATE classes SET recording_status = 'available' WHERE id = $1", [id]);
 }
 
-function selectConferenceRecord(records, classRow) {
-  if (classRow.conference_record_name) {
-    return records.find((record) => record.name === classRow.conference_record_name) || null;
-  }
+function overlappingConferences(records, classRow) {
   const scheduledStart = new Date(classRow.scheduled_start_at).getTime();
   const actualEnd = new Date(classRow.actual_end_at || Date.now()).getTime();
-  const candidates = records
+  return records
     .map((record) => {
       const start = new Date(record.startTime || record.start_time || 0).getTime();
       const end = new Date(record.endTime || record.end_time || classRow.actual_end_at || 0).getTime();
       if (!record.name || !Number.isFinite(start) || !Number.isFinite(end) ||
-          end < scheduledStart || start > actualEnd) {
+          Math.min(end, actualEnd) <= Math.max(start, scheduledStart)) {
         return null;
       }
       const overlapStart = Math.max(start, scheduledStart);
@@ -81,6 +78,13 @@ function selectConferenceRecord(records, classRow) {
       };
     })
     .filter(Boolean);
+}
+
+function selectConferenceRecord(records, classRow) {
+  if (classRow.conference_record_name) {
+    return records.find((record) => record.name === classRow.conference_record_name) || null;
+  }
+  const candidates = overlappingConferences(records, classRow);
   const scheduledCandidates = candidates.filter((candidate) => candidate.startsAtOrAfterScheduled);
   return (scheduledCandidates.length ? scheduledCandidates : candidates)
     .sort((left, right) => right.overlap - left.overlap)[0]?.record || null;
@@ -97,4 +101,8 @@ function getMeetingCode(meetingUri) {
   }
 }
 
-module.exports = { syncRecordings, selectConferenceRecord, getMeetingCode };
+function listOverlappingConferenceRecords(records, classRow) {
+  return overlappingConferences(records, classRow).map(({ record }) => record);
+}
+
+module.exports = { syncRecordings, selectConferenceRecord, listOverlappingConferenceRecords, getMeetingCode };
