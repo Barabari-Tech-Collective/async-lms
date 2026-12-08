@@ -803,6 +803,13 @@ pool.on('error', (err, client) => {
           WHERE status <> 'revoked';
         CREATE INDEX IF NOT EXISTS idx_student_google_identities_status
           ON student_google_identities(status);
+
+        CREATE TABLE IF NOT EXISTS facilitator_google_identities (
+          facilitator_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+          meet_user_id TEXT NOT NULL UNIQUE,
+          google_email TEXT NOT NULL,
+          verified_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
       `);
 
       await client.query(`
@@ -1087,6 +1094,22 @@ pool.on('error', (err, client) => {
           available BOOLEAN NOT NULL DEFAULT FALSE
         );
         CREATE INDEX IF NOT EXISTS idx_class_recordings_class ON class_recordings(class_id);
+        ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+        ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_file_id TEXT;
+        ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_failed BOOLEAN NOT NULL DEFAULT FALSE;
+        CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_access_due
+          ON class_recordings(drive_access_check_at, id) WHERE available;
+        CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_file ON class_recordings(drive_file_id);
+        CREATE TABLE IF NOT EXISTS class_recording_permissions (
+          recording_id UUID NOT NULL REFERENCES class_recordings(id) ON DELETE RESTRICT,
+          drive_file_id TEXT NOT NULL,
+          google_email TEXT NOT NULL,
+          permission_id TEXT,
+          app_managed BOOLEAN NOT NULL DEFAULT FALSE,
+          status TEXT NOT NULL CHECK (status IN ('granted', 'failed')),
+          retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (recording_id, drive_file_id, google_email)
+        );
       `);
 
       await client.query('COMMIT');

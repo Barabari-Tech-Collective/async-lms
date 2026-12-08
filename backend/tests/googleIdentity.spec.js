@@ -23,10 +23,15 @@ const db = { query: async () => ({ rowCount: 0 }) };
 require.cache[require.resolve('../config/pg')] = { exports: db };
 require.cache[require.resolve('../middlewares/verfiyToken')] = {
   exports(req, res, next) {
-    if (req.get('Authorization') !== 'Bearer test-student') {
+    const role = {
+      'Bearer test-student': 'student',
+      'Bearer test-facilitator': 'facilitator',
+      'Bearer test-admin': 'admin',
+    }[req.get('Authorization')];
+    if (!role) {
       return res.sendStatus(401);
     }
-    req.user = { id: 'student-1', role: 'student' };
+    req.user = { id: role + '-1', role };
     return next();
   },
 };
@@ -105,4 +110,52 @@ test('Meet linking sets the nonce on navigation and validates state before PKCE 
   assert.equal(exchange.mock.callCount(), 1);
   const [{ codeVerifier }] = exchange.mock.calls[0].arguments;
   assert.equal(createPkceChallenge(codeVerifier), google.searchParams.get('code_challenge'));
+});
+
+test('facilitator linking verifies Google identity and returns to facilitator settings', async (t) => {
+  const app = express();
+  app.use(route, require('../routes/googleIdentity.routes'));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}${route}`;
+  const settings = frontend + '/dashboard/facilitator/settings?meet_link=';
+  let isVerified = false;
+  t.mock.method(OAuth2Client.prototype, 'getToken', async () => ({ tokens: { id_token: 'test-id' } }));
+  t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
+    getPayload: () => ({ sub: '123456789', email: 'Facilitator@example.net', email_verified: isVerified }),
+  }));
+  const query = t.mock.method(db, 'query', async (sql, params) => {
+    assert.match(sql, /facilitator_google_identities/);
+    assert.equal(params[0], 'facilitator-1');
+    if (sql.includes('INSERT')) {
+      assert.match(sql, /r\.role_key = 'FACILITATOR'/);
+      assert.equal(params[2], 'facilitator@example.net');
+    }
+    return { rowCount: 1, rows: [{ google_email: 'facilitator@example.net', status: 'verified' }] };
+  });
+  const denied = await fetch(base + '/link', { method: 'POST', headers: { Authorization: 'Bearer test-admin' } });
+  assert.equal(denied.status, 403);
+  const headers = { Authorization: 'Bearer test-facilitator' };
+  const start = await fetch(base + '/link', { method: 'POST', headers });
+  const { linkTicket } = await start.json();
+  assert.equal(jwt.verify(linkTicket, stateSecret).role, 'facilitator');
+  const navigation = await fetch(base + '/continue', {
+    method: 'POST', headers: { Origin: frontend },
+    body: new URLSearchParams({ linkTicket }), redirect: 'manual',
+  });
+  const google = new URL(navigation.headers.get('location'));
+  const cookie = navigation.headers.get('set-cookie').split(';')[0];
+  const state = google.searchParams.get('state');
+  const callback = (params) => fetch(base + '/callback?' + new URLSearchParams({ state, ...params }), {
+    headers: { Cookie: cookie }, redirect: 'manual',
+  });
+  assert.equal((await callback({ error: 'access_denied' })).headers.get('location'), settings + 'cancelled');
+  assert.equal((await callback({ code: 'test-code' })).headers.get('location'), settings + 'invalid_identity');
+  assert.equal(query.mock.callCount(), 0);
+  isVerified = true;
+  assert.equal((await callback({ code: 'test-code' })).headers.get('location'), settings + 'success');
+  const identity = await (await fetch(base, { headers })).json();
+  assert.equal(identity.data.email, 'facilitator@example.net');
+  assert.equal(identity.data.status, 'verified');
 });

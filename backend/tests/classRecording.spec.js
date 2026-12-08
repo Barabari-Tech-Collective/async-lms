@@ -12,16 +12,36 @@ require.cache[require.resolve('../config/googleMeet')] = {
 };
 const drive = {};
 require.cache[require.resolve('../services/googleDrive.service')] = {
-  exports: { getFile: (...args) => drive.getFile(...args) },
+  exports: {
+    getFile: (...args) => drive.getFile(...args),
+    listPermissions: (...args) => drive.listPermissions(...args),
+    createReaderPermission: (...args) => drive.createReaderPermission(...args),
+    deletePermission: (...args) => drive.deletePermission(...args),
+  },
 };
 const { list, playback, refetch, stream } = require('../controllers/classRecording.controller');
 const { GoogleMeetService } = require('../services/googleMeet.service');
 const { recordingFailureCode } = require('../services/recordingDiagnostics');
 const { syncRecordings } = require('../services/meetArtifacts.service');
+const { reconcileDueRecordingAccess } = require('../services/recordingAccess.service');
 process.env.JWT_SECRET = 'local-recording-test-key';
 
 const classId = 'a43584be-c056-4c38-b746-b79af7e1442c';
 const recordingId = 'c43584be-c056-4c38-b746-b79af7e1442c';
+
+function enableDriveEmbed(t) {
+  for (const [key, value] of Object.entries({
+    RECORDING_PLAYBACK_DELIVERY: 'drive_embed',
+    RECORDING_DRIVE_EMBED_CLASS_IDS: classId,
+  })) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+}
 
 function response() {
   return {
@@ -69,6 +89,150 @@ test('the stream rejects unauthorized playback before contacting Drive', async (
   const res = response();
   await stream({ params: { id: classId, recordingId: classId }, query: { token: 'invalid' } }, res);
   assert.equal(res.statusCode, 401);
+});
+
+test('Drive playback only issues URLs for eligible students and assigned facilitators with confirmed grants', async (t) => {
+  enableDriveEmbed(t);
+  const params = { id: classId, recordingId };
+  const user = { id: classId, role: '', token_version: 2 };
+  let row;
+  pg.query = async (sql, bindings) => {
+    assert.match(sql, /s\.roster_status = 'eligible'/);
+    assert.match(sql, /u\.id = c\.facilitator_id/);
+    assert.match(sql, /viewer\.id = \$3 AND viewer\.role = \$4/);
+    assert.match(sql, /i\.status = 'verified'/);
+    assert.doesNotMatch(sql, /\battendance\b/);
+    assert.deepEqual(bindings, [recordingId, classId, user.id, user.role, 2]);
+    return { rows: row ? [row] : [] };
+  };
+  for (const role of ['student', 'facilitator']) {
+    user.role = role;
+    row = null;
+    const res = response();
+    await playback({ params, user }, res);
+    assert.equal(res.statusCode, 404);
+    for (const [email, permissionStatus, state] of [
+      [null, null, 'identity_required'],
+      ['viewer@example.test', null, 'preparing_access'],
+      ['viewer@example.test', 'failed', 'access_failed'],
+      ['viewer@example.test', 'granted', 'ready'],
+    ]) {
+      row = { drive_file_id: 'private-file', google_email: email, permission_status: permissionStatus };
+      const result = response();
+      await playback({ params, user }, result);
+      assert.equal(result.body.data.state, state);
+      assert.equal(result.body.data.embedUrl,
+        state === 'ready' ? 'https://drive.google.com/file/d/private-file/preview' : undefined);
+    }
+  }
+  const key = createHmac('sha256', process.env.JWT_SECRET).update('class-recording-playback').digest();
+  pg.query = () => assert.fail('Enabled classes cannot use previously issued proxy tokens');
+  for (const role of ['student', 'facilitator']) {
+    const token = jwt.sign({ ...user, role, classId, recordingId }, key, { audience: 'class-recording' });
+    const res = response();
+    await stream({ params, query: { token } }, res);
+    assert.equal(res.statusCode, 404);
+  }
+});
+
+test('Drive reconciliation grants the roster and new facilitator, revokes the old facilitator, and reuses existing access', async (t) => {
+  enableDriveEmbed(t);
+  const file = 'private-file';
+  const emails = ['absent@example.test', 'facilitator@example.test', 'present@example.test'];
+  const creates = [];
+  const revokes = [];
+  const granted = [];
+  pg.query = async (sql, bindings) => {
+    if (sql.includes('WITH due AS')) {
+      assert.deepEqual(bindings, [true, [classId]]);
+      return { rows: [{ id: recordingId, class_id: classId, drive_file_id: file }] };
+    }
+    if (sql.includes('SELECT DISTINCT')) {
+      assert.match(sql, /s\.roster_status = 'eligible'/);
+      assert.match(sql, /facilitator_google_identities/);
+      assert.match(sql, /u\.id = c\.facilitator_id/);
+      assert.doesNotMatch(sql, /\battendance\b/);
+      return { rows: emails.filter((email) => !bindings[2] || email === bindings[2]).map((email) => ({ email })) };
+    }
+    if (sql.includes('AS waiting')) return { rows: [
+      { drive_file_id: file, google_email: 'old-facilitator@example.test', app_managed: true, permission_id: 'old' },
+      { drive_file_id: file, google_email: 'external@example.test', app_managed: false, permission_id: 'external' },
+    ] };
+    if (sql.includes('INSERT INTO') && bindings[5] === 'granted') granted.push(bindings.slice(2));
+    return { rows: [] };
+  };
+  drive.listPermissions = async () => [
+    { type: 'user', role: 'owner', id: 'owner', emailAddress: 'present@example.test' },
+  ];
+  drive.createReaderPermission = async (_meet, fileId, email) => {
+    assert.equal(fileId, file);
+    creates.push(email);
+    return { id: email };
+  };
+  drive.deletePermission = async (_meet, fileId, id) => {
+    assert.equal(fileId, file);
+    revokes.push(id);
+  };
+  await reconcileDueRecordingAccess(() => ({}));
+  assert.deepEqual(creates, emails.slice(0, 2));
+  assert.deepEqual(revokes, ['old']);
+  assert.deepEqual(granted, [
+    ...emails.slice(0, 2).map((email) => [email, email, true, 'granted']),
+    [emails[2], 'owner', false, 'granted'],
+  ]);
+});
+
+test('an existing facilitator permission is reused even when the Google email is eligible through both roles', async (t) => {
+  enableDriveEmbed(t);
+  const email = 'facilitator@example.test';
+  const saves = [];
+  pg.query = async (sql, params) => {
+    if (sql.includes('WITH due AS')) return { rows: [
+      { id: recordingId, class_id: classId, drive_file_id: 'private-file' },
+    ] };
+    if (sql.includes('SELECT DISTINCT')) return { rows: [{ email }, { email }] };
+    if (sql.includes('INSERT INTO class_recording_permissions')) saves.push(params.slice(2));
+    return { rows: [] };
+  };
+  drive.listPermissions = async () => [{
+    type: 'user', role: 'reader', id: 'existing', emailAddress: 'Facilitator@example.test',
+  }];
+  const create = t.mock.fn();
+  drive.createReaderPermission = create;
+  await reconcileDueRecordingAccess(() => ({}));
+  assert.equal(create.mock.callCount(), 0);
+  assert.deepEqual(saves, [[email, 'existing', false, 'granted']]);
+});
+
+test('a class outside the Drive rollout keeps facilitator proxy playback', async (t) => {
+  enableDriveEmbed(t);
+  const params = { id: recordingId, recordingId };
+  pg.query = async (sql) => {
+    assert.doesNotMatch(sql, /facilitator_google_identities/);
+    return { rows: [{ id: params.id, drive_file_id: 'private-file' }] };
+  };
+  const res = response();
+  await playback({ params, user: { id: classId, role: 'facilitator' } }, res);
+  assert.match(res.body.data.path, /\/stream\?token=/);
+});
+
+test('Drive reconciliation withholds playback when Drive permits public access', async (t) => {
+  enableDriveEmbed(t);
+  let invalidated = false;
+  pg.query = async (sql) => {
+    if (sql.includes('WITH due AS')) return { rows: [
+      { id: recordingId, class_id: classId, drive_file_id: 'private-file' },
+    ] };
+    if (sql.includes('SELECT DISTINCT')) return { rows: [{ email: 'student@example.test' }] };
+    if (sql.includes('drive_access_failed = TRUE')) invalidated = true;
+    return { rows: [] };
+  };
+  drive.listPermissions = async () => [{ id: 'public', type: 'anyone', role: 'reader' }];
+  const create = t.mock.fn();
+  drive.createReaderPermission = create;
+  await reconcileDueRecordingAccess(() => ({}));
+  assert.equal(create.mock.callCount(), 0);
+  assert.equal(invalidated, true);
 });
 
 test('playback requires class and clip access and rejects expiry or revoked access', async () => {

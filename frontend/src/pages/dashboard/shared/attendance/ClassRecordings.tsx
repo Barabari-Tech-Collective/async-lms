@@ -22,7 +22,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { RecordingStatusBadge } from '@/components/common/classes/ClassRecordingStatus';
 import { ClassPagination } from '@/components/common/classes/ClassUi';
 import { Button } from '@/components/ui/button';
@@ -48,6 +48,10 @@ const playerFrame =
   'flex aspect-video w-full items-center justify-center overflow-hidden rounded-2xl bg-black shadow-lg lg:aspect-auto lg:h-[85vh]';
 
 const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+
+type DrivePlayback =
+  | { delivery: 'drive_embed'; state: 'ready'; embedUrl: string; openUrl: string }
+  | { delivery: 'drive_embed'; state: 'identity_required' | 'preparing_access' | 'access_failed' };
 
 function formatMediaTime(seconds: number) {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -78,10 +82,12 @@ function RecordingPlayer({
   classId,
   clipId,
   title,
+  facilitator,
 }: {
   classId: string;
   clipId: string;
   title: string;
+  facilitator: boolean;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -122,13 +128,17 @@ function RecordingPlayer({
   } | null>(null);
 
   const playback = useQuery({
-    queryKey: ['class-recording-playback', classId, clipId],
+      queryKey: ['class-recording-playback', facilitator, classId, clipId],
     queryFn: async () => {
       const requestedAt = Date.now();
-      const { data } = await api.post<{ data: { path: string; expiresInSeconds?: number } }>(
+      const { data } = await api.post<{
+        data: DrivePlayback | { path: string; expiresInSeconds?: number };
+      }>(
         `/classes/${classId}/recordings/${clipId}/playback`,
       );
+      if ('delivery' in data.data) return data.data;
       return {
+        delivery: 'proxy' as const,
         url: `${api.defaults.baseURL}${data.data.path}`,
         expiresAt: requestedAt + (data.data.expiresInSeconds ?? 900) * 1000,
       };
@@ -136,6 +146,12 @@ function RecordingPlayer({
     staleTime: 10 * 60 * 1000,
     gcTime: 12 * 60 * 1000,
     retry: 1,
+    refetchInterval: ({ state: { data } }) => {
+      if (data?.delivery !== 'drive_embed') return false;
+      if (data.state === 'preparing_access') return 10000;
+      if (data.state === 'access_failed') return 30000;
+      return false;
+    },
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
@@ -432,6 +448,56 @@ function RecordingPlayer({
     );
   }
 
+  if (playback.data.delivery === 'drive_embed') {
+    const access = playback.data;
+    if (access.state === 'ready') {
+      return (
+        <div className='space-y-3'>
+          <div className={playerFrame}>
+            <iframe
+              src={access.embedUrl}
+              title={`${title} recording`}
+              className='h-full w-full border-0'
+              allowFullScreen
+              referrerPolicy='no-referrer'
+            />
+          </div>
+          <div className='flex flex-wrap items-center gap-3 text-sm text-slate-600'>
+            <span>Use the Google account you linked in Settings.</span>
+            <a className='font-semibold text-[#333d7c] underline' href={access.openUrl}
+              target='_blank' rel='noopener noreferrer'>
+              Open in Google Drive
+            </a>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <div className={cn(playerFrame, 'flex-col gap-3 px-6 text-center text-white')} role='status'>
+        {access.state === 'identity_required' ? (
+          <>
+            <p>Verify your Google account to watch this recording.</p>
+            <Link className='font-semibold underline'
+              to={facilitator ? '/dashboard/facilitator/settings' : '/dashboard/student/settings'}>
+              Connect Google account
+            </Link>
+          </>
+        ) : (
+          <>
+            <p>{access.state === 'preparing_access'
+              ? 'Preparing access…'
+              : 'Google Drive access is temporarily unavailable. We’ll try again.'}</p>
+            <Button type='button' className={primary} disabled={playback.isFetching}
+              onClick={() => void playback.refetch()}>
+              Check access
+            </Button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const proxyPlayback = playback.data;
   if (failed) {
     return (
       <div
@@ -480,8 +546,8 @@ function RecordingPlayer({
     >
       <video
         ref={videoRef}
-        key={playback.data.url}
-        src={playback.data.url}
+        key={proxyPlayback.url}
+        src={proxyPlayback.url}
         controls={false}
         autoPlay={shouldResume.current}
         muted={muted}
@@ -493,10 +559,10 @@ function RecordingPlayer({
           setIsPlaying(false);
           setIsBuffering(false);
           setFailed(true);
-          if (Date.now() >= playback.data.expiresAt) void reconnectPlayback();
+          if (Date.now() >= proxyPlayback.expiresAt) void reconnectPlayback();
         }}
         onSeeking={(event) => {
-          if (Date.now() < playback.data.expiresAt) return;
+          if (Date.now() < proxyPlayback.expiresAt) return;
           position.current = event.currentTarget.currentTime;
           setIsPlaying(false);
           setIsBuffering(false);
@@ -935,6 +1001,7 @@ function RecordingDetails({
           classId={classId}
           clipId={activeClip.id}
           title={data.classTitle}
+          facilitator={facilitator}
         />
 
         {/* Optional Multi-Part Switcher */}

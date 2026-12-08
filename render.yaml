@@ -73,6 +73,10 @@ services:
         sync: false
       - key: GOOGLE_MEET_OAUTH_REDIRECT_URI
         sync: false
+      - key: RECORDING_PLAYBACK_DELIVERY
+        sync: false
+      - key: RECORDING_DRIVE_EMBED_CLASS_IDS
+        sync: false
       - key: JWT_SECRET
         sync: false
       - key: CHATGPT_API_KEY
@@ -136,6 +140,10 @@ services:
       - key: GOOGLE_MEET_REFRESH_TOKEN
         sync: false
       - key: GOOGLE_MEET_OAUTH_REDIRECT_URI
+        sync: false
+      - key: RECORDING_PLAYBACK_DELIVERY
+        sync: false
+      - key: RECORDING_DRIVE_EMBED_CLASS_IDS
         sync: false
       - key: MEET_WORKER_CONCURRENCY
         value: 2

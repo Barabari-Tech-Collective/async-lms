@@ -5,6 +5,7 @@ const pool = require('../config/pg');
 const { GoogleMeetService } = require('../services/googleMeet.service');
 const { getFile } = require('../services/googleDrive.service');
 const { recordingDiagnostic } = require('../services/recordingDiagnostics');
+const { driveEmbedEnabled, getRecordingAccess } = require('../services/recordingAccess.service');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PLAYBACK_LIFETIME_SECONDS = 15 * 60;
@@ -144,6 +145,23 @@ exports.refetch = handle(async (req, res) => {
 
 exports.playback = handle(async (req, res) => {
   const { id, recordingId } = req.params;
+  if (driveEmbedEnabled(id)) {
+    if (!['student', 'facilitator'].includes(req.user.role)) return unavailable(res);
+    if (!uuid.test(id) || !uuid.test(recordingId)) return unavailable(res);
+    const access = await getRecordingAccess(recordingId, id, req.user);
+    if (!access || !/^[a-zA-Z0-9_-]+$/.test(access.drive_file_id || '')) return unavailable(res);
+    const delivery = 'drive_embed';
+    if (!access.google_email) return res.json({ data: { delivery, state: 'identity_required' } });
+    if (access.permission_status !== 'granted') {
+      return res.json({ data: {
+        delivery, state: access.permission_status === 'failed' ? 'access_failed' : 'preparing_access',
+      } });
+    }
+    const fileUrl = 'https://drive.google.com/file/d/' + access.drive_file_id;
+    return res.json({ data: {
+      delivery, state: 'ready', embedUrl: fileUrl + '/preview', openUrl: fileUrl + '/view',
+    } });
+  }
   const item = await findClass(id, req.user);
   if (!item || !await findClip(id, recordingId)) return unavailable(res);
   const token = jwt.sign({
@@ -164,7 +182,8 @@ exports.stream = handle(async (req, res) => {
   } catch {
     return res.status(401).json({ message: 'Playback access expired or invalid' });
   }
-  if (user.classId !== id || user.recordingId !== recordingId || !await findClass(id, user)) {
+  if (user.classId !== id || user.recordingId !== recordingId ||
+      driveEmbedEnabled(id) || !await findClass(id, user)) {
     return unavailable(res);
   }
   const clip = await findClip(id, recordingId);

@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Loader2, KeyRound, User, Eye, EyeOff, CheckCircle2, Link2, AlertTriangle } from 'lucide-react';
 import apiClient from '@/services/api';
+import { startGoogleIdentityLink } from '@/services/googleIdentity';
 import toast from 'react-hot-toast';
 import { getErrorMessage } from '@/lib/utils';
 
@@ -91,28 +92,7 @@ export default function StudentSettings() {
   const handleLinkMeetAccount = async () => {
     try {
       setLinkingMeetAccount(true);
-      const { data } = await apiClient.post<{ continuationUrl: string; linkTicket: string }>(
-        '/me/google-identity/link',
-      );
-      if (!data.continuationUrl || !data.linkTicket) {
-        throw new Error('Google account linking is not available');
-      }
-      // Set the nonce on a top-level backend response, where Lax cookies can be stored.
-      const form = document.createElement('form');
-      form.method = 'POST';
-      form.action = data.continuationUrl;
-      form.hidden = true;
-      const ticket = document.createElement('input');
-      ticket.type = 'hidden';
-      ticket.name = 'linkTicket';
-      ticket.value = data.linkTicket;
-      form.append(ticket);
-      document.body.append(form);
-      try {
-        form.submit();
-      } finally {
-        form.remove();
-      }
+      await startGoogleIdentityLink();
     } catch (err) {
       toast.error(getErrorMessage(err, 'Google account linking is not available'));
       setLinkingMeetAccount(false);

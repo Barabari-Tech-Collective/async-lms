@@ -28,6 +28,7 @@ const {
   syncRecordings, selectConferenceRecord, listOverlappingConferenceRecords, getMeetingCode,
 } = require('./services/meetArtifacts.service');
 const { recordingFailureCode } = require('./services/recordingDiagnostics');
+const { reconcileDueRecordingAccess } = require('./services/recordingAccess.service');
 const { queueCalendarSync, syncCalendarEvent, markCalendarSyncFailed } = require('./services/googleCalendar.service');
 
 const WORKER_CONCURRENCY = parseInt(
@@ -690,6 +691,15 @@ function startMeetWorker() {
   });
   const recoveryInterval = setInterval(recoverDueMeetJobs, 10 * 1000);
   recoverDueMeetJobs();
+  let accessReconciliation;
+  function sweepRecordingAccess() {
+    if (accessReconciliation) return;
+    accessReconciliation = reconcileDueRecordingAccess(getService)
+      .catch((error) => console.error('[recording-access] sweep failed', error.code || error.name))
+      .finally(() => { accessReconciliation = null; });
+  }
+  const accessInterval = setInterval(sweepRecordingAccess, 10 * 1000);
+  sweepRecordingAccess();
 
   worker.on('completed', (job) => {
     console.log(`[meet-worker] completed job=${job.id} operation=${job.name}`);
@@ -710,8 +720,10 @@ function startMeetWorker() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(recoveryInterval);
+    clearInterval(accessInterval);
     try {
       await worker.close();
+      await accessReconciliation;
       await redisConnection.quit();
       await pool.end();
       process.exit(0);
