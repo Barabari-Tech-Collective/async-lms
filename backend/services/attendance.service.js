@@ -1,3 +1,5 @@
+const ATTENDANCE_INITIAL_CHECK_INTERVAL_MS = 10_000;
+const ATTENDANCE_FAST_CHECK_WINDOW_MS = 60_000;
 const ATTENDANCE_CHECK_INTERVAL_MS = 30_000;
 const ATTENDANCE_CHECK_WINDOW_MS = 10 * 60_000;
 
@@ -5,8 +7,10 @@ function nextAttendanceCheckDelay(actualEndAt, now = Date.now()) {
   if (!actualEndAt) return null;
   const elapsed = now - new Date(actualEndAt).getTime();
   if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= ATTENDANCE_CHECK_WINDOW_MS) return null;
-  const nextSlot = (Math.floor(elapsed / ATTENDANCE_CHECK_INTERVAL_MS) + 1) *
-    ATTENDANCE_CHECK_INTERVAL_MS;
+  const interval = elapsed < ATTENDANCE_FAST_CHECK_WINDOW_MS
+    ? ATTENDANCE_INITIAL_CHECK_INTERVAL_MS
+    : ATTENDANCE_CHECK_INTERVAL_MS;
+  const nextSlot = (Math.floor(elapsed / interval) + 1) * interval;
   return nextSlot - elapsed;
 }
 
@@ -83,7 +87,7 @@ function createConferenceNotReadyError(classId) {
 }
 
 module.exports = {
-  ATTENDANCE_CHECK_INTERVAL_MS,
+  ATTENDANCE_INITIAL_CHECK_INTERVAL_MS,
   nextAttendanceCheckDelay,
   calculateAttendanceMetrics,
   createConferenceNotReadyError,

@@ -139,7 +139,7 @@ test('recovery scans for stale jobs of any operation and terminal setup failure 
   assert.match(failure.sql, /j\.operation = 'create_meet_space' AND c\.status = 'creating'/);
 });
 
-test('parallel classes sync their own Meet records and resume after a partial sync', async (t) => {
+test('parallel classes retry a missing primary but skip empty secondary Meet records', async (t) => {
   const schedule = {
     status: 'sync_pending',
     scheduled_start_at: '2026-12-08T10:00:00Z',
@@ -156,6 +156,7 @@ test('parallel classes sync their own Meet records and resume after a partial sy
   const main = { name: 'conferenceRecords/main', startTime: '2026-12-08T09:55:00Z', endTime: '2026-12-08T10:45:00Z' };
   const rejoin = { name: 'conferenceRecords/rejoin', startTime: '2026-12-08T10:40:00Z', endTime: schedule.planned_end_at };
   const parallel = { name: 'conferenceRecords/parallel', startTime: schedule.scheduled_start_at, endTime: '2026-12-08T10:15:00Z' };
+  const emptySecondary = { name: 'conferenceRecords/empty', startTime: '2026-12-08T10:00:00Z', endTime: '2026-12-08T10:00:19Z' };
   const earlier = { name: 'conferenceRecords/earlier', startTime: '2026-12-08T09:00:00Z', endTime: schedule.scheduled_start_at };
   const stored = { a: new Map(), b: new Map() };
   const attendance = {};
@@ -167,10 +168,11 @@ test('parallel classes sync their own Meet records and resume after a partial sy
       conferenceFilters.push(filter);
       if (filter === 'space.meeting_code = "aaa-bbbb-ccc"') return [main, rejoin, earlier];
       assert.equal(filter, 'space.meeting_code = "ddd-eeee-fff"');
-      return [parallel];
+      return [emptySecondary, parallel];
     },
     async listParticipants(name) {
       assert.notEqual(name, earlier.name);
+      if (name === emptySecondary.name) return [];
       if (name === parallel.name && !participantsReady) return [];
       if (name === rejoin.name && failRejoinOnce) {
         failRejoinOnce = false;

@@ -6,11 +6,13 @@ const {
   nextAttendanceCheckDelay,
 } = require('../services/attendance.service');
 
-test('attendance retry slots are 30 seconds apart and stop at ten minutes', () => {
+test('attendance checks every 10 seconds in the first minute and every 30 seconds thereafter', () => {
   const endedAt = new Date('2026-01-01T10:00:00.000Z');
   const end = endedAt.getTime();
-  assert.equal(nextAttendanceCheckDelay(endedAt, end + 30_000), 30_000);
-  assert.equal(nextAttendanceCheckDelay(endedAt, end + 32_000), 28_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end), 10_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 32_000), 8_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 59_000), 1_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 60_000), 30_000);
   assert.equal(nextAttendanceCheckDelay(endedAt, end + 570_000), 30_000);
   assert.equal(nextAttendanceCheckDelay(endedAt, end + 600_000), null);
 });

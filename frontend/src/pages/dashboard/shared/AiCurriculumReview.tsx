@@ -481,9 +481,10 @@ export default function AiCurriculumReview() {
             </span>
           )}
 
-          {/* Admin: publish approved or republish published course */}
+          {/* Admin: publish approved, draft, or republish published course */}
           {isAdmin &&
             (course.status === 'approved' ||
+              course.status === 'draft' ||
               (course.status === 'published' && course.subject_id)) &&
             (course.status === 'published' && !course.has_unpublished_changes ? (
               <button

@@ -19,7 +19,7 @@ const {
   getDueMeetJobs,
 } = require('./services/meetJob.service');
 const {
-  ATTENDANCE_CHECK_INTERVAL_MS,
+  ATTENDANCE_INITIAL_CHECK_INTERVAL_MS,
   nextAttendanceCheckDelay,
   calculateAttendanceMetrics,
   createConferenceNotReadyError,
@@ -114,6 +114,7 @@ async function processMeetJob(job) {
     });
   }, 30_000);
   const attemptsRemaining = claimedJob.attempt_count < (job.opts.attempts || 3);
+  const startedAt = Date.now();
   try {
     await executeOperation(claimedJob);
     await markMeetJobSucceeded(claimedJob);
@@ -150,11 +151,22 @@ async function processMeetJob(job) {
         const delay = nextAttendanceCheckDelay(item?.actual_end_at);
         if (delay !== null) {
           await markMeetJobRetrying(claimedJob, error, delay);
-          return;
+          logTiming(claimedJob.operation, claimedJob.class_id, 'retry_scheduled', startedAt, {
+            attempt: claimedJob.attempt_count,
+            retryDelayMilliseconds: delay,
+            reason: error.attendanceReadiness || error.code || error.name,
+            googleStatus: error.status,
+          });
+          return 'retry_scheduled';
         }
       }
       await markMeetJobFailed(claimedJob, error);
-      return;
+      logTiming(claimedJob.operation, claimedJob.class_id, 'attendance_failed', startedAt, {
+        attempt: claimedJob.attempt_count,
+        reason: error.attendanceReadiness || error.code || error.name,
+        googleStatus: error.status,
+      });
+      return 'attendance_failed';
     }
     const retryDelay = Math.min(
       5000 * 2 ** Math.max(claimedJob.attempt_count - 1, 0),
@@ -430,7 +442,7 @@ async function syncMeetSessions(meetJob, service) {
   const overlappingRecords = listOverlappingConferenceRecords(conferenceRecords, classRow);
   if (!overlappingRecords.length) {
     const error = createConferenceNotReadyError(meetJob.class_id);
-    throw new GoogleMeetError(error.message, { retryable: error.retryable });
+    throw attendanceNotReady('conference_record_pending', error.message);
   }
   const processingResult = await pool.query(
     `UPDATE classes SET status = 'processing', updated_at = NOW()
@@ -440,8 +452,9 @@ async function syncMeetSessions(meetJob, service) {
   if (!processingResult.rowCount) {
     throw new Error(`Class ${meetJob.class_id} is no longer eligible for attendance synchronization`);
   }
+  const primary = selectConferenceRecord(overlappingRecords, classRow) ??
+    selectConferenceRecord(overlappingRecords, { ...classRow, conference_record_name: null });
   if (!classRow.conference_record_name) {
-    const primary = selectConferenceRecord(overlappingRecords, classRow);
     await pool.query(
       `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2), updated_at = NOW()
          WHERE id = $1`,
@@ -449,17 +462,22 @@ async function syncMeetSessions(meetJob, service) {
     );
   }
   const participantSessionStartedAt = Date.now();
+  let emptySecondaryConferences = 0;
   for (const record of overlappingRecords) {
     const participants = await service.listParticipants(record.name);
     if (!participants.length) {
-      throw new GoogleMeetError('Google Meet has not returned any participants yet', { retryable: true });
+      if (record.name === primary.name) {
+        throw attendanceNotReady('participants_pending', 'Google Meet has not returned any participants yet');
+      }
+      emptySecondaryConferences++;
+      continue;
     }
     const sessionsByParticipant = await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
       const sessions = await service.listParticipantSessions(participant.name);
       return { participant, sessions };
     });
     if (sessionsByParticipant.some(({ sessions }) => !sessions.some((session) => session.startTime))) {
-      throw new GoogleMeetError('Google Meet has not returned all participant sessions yet', { retryable: true });
+      throw attendanceNotReady('participant_sessions_pending', 'Google Meet has not returned all participant sessions yet');
     }
     await mapWithConcurrency(sessionsByParticipant, PARTICIPANT_SESSION_CONCURRENCY, ({ participant, sessions }) =>
       saveMeetSessions(meetJob.class_id, record, participant, sessions));
@@ -467,6 +485,7 @@ async function syncMeetSessions(meetJob, service) {
   logTiming('sync_meet_sessions', meetJob.class_id, 'participant_sessions', participantSessionStartedAt, {
     concurrency: PARTICIPANT_SESSION_CONCURRENCY,
     conferences: overlappingRecords.length,
+    emptySecondaryConferences,
   });
   await calculateAttendance(meetJob.class_id);
   logTiming('sync_meet_sessions', meetJob.class_id, 'attendance_calculated', startedAt);
@@ -476,6 +495,12 @@ async function syncMeetSessions(meetJob, service) {
     [meetJob.class_id],
   );
   logTiming('sync_meet_sessions', meetJob.class_id, 'total', startedAt);
+}
+
+function attendanceNotReady(reason, message) {
+  const error = new GoogleMeetError(message, { retryable: true });
+  error.attendanceReadiness = reason;
+  return error;
 }
 
 function getParticipantDisplayName(participant) {
@@ -562,9 +587,9 @@ async function enqueueSessionSync(classId) {
     classId,
     operation: 'sync_meet_sessions',
     idempotencyKey: `class:${classId}:sync-meet-sessions`,
-    availableAt: new Date(Date.now() + ATTENDANCE_CHECK_INTERVAL_MS),
+    availableAt: new Date(Date.now() + ATTENDANCE_INITIAL_CHECK_INTERVAL_MS),
   });
-  await enqueueMeetJob(syncJob, { delay: ATTENDANCE_CHECK_INTERVAL_MS });
+  await enqueueMeetJob(syncJob, { delay: ATTENDANCE_INITIAL_CHECK_INTERVAL_MS });
 }
 
 async function ensureSessionSyncQueued(classId) {
@@ -687,8 +712,8 @@ function startMeetWorker() {
   const accessInterval = setInterval(sweepRecordingAccess, 10 * 1000);
   sweepRecordingAccess();
 
-  worker.on('completed', (job) => {
-    console.log(`[meet-worker] completed job=${job.id} operation=${job.name}`);
+  worker.on('completed', (job, outcome) => {
+    console.log(`[meet-worker] ${outcome || 'completed'} job=${job.id} operation=${job.name}`);
   });
 
   worker.on('failed', (job, error) => {

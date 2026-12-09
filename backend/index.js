@@ -1,6 +1,6 @@
 require('dotenv').config();
 
-// from crashing Node 24 due to a read-only ErrorEvent.message property.
+// Prevent known harmless driver WebSocket ErrorEvents from crashing Node
 process.on('uncaughtException', (err) => {
   if (
     err &&
@@ -15,6 +15,10 @@ process.on('uncaughtException', (err) => {
   process.exit(1);
 });
 
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection:', reason);
+});
+
 const express = require('express');
 const http = require('http');
 const net = require('net');
@@ -23,6 +27,7 @@ const cors = require('cors');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 const path = require('path');
+const { closeBrowser: closeResumePdfBrowser } = require('./services/resumePdfService');
 const {
   registerWorker,
   heartbeat,
@@ -40,7 +45,7 @@ const { logAction } = require('./utils/auditLogger');
 const app = express();
 app.set('trust proxy', 1);
 app.use(compression());
-app.use(cors());
+app.use(cors({ exposedHeaders: ['Content-Disposition'] }));
 // app.use(morgan('combined'));
 
 // ── Secure Worker Proxy (Orchestrator -> Workers) ───────────────────────────
@@ -72,8 +77,8 @@ app.use('/worker/:ip', (req, res, next) => {
   return proxy(req, res, next);
 });
 
-app.use(express.json());
-// app.use(morgan('combined'));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Request id + client IP, before anything that logs. Also sets X-Request-Id on
 // the response so a user reporting a problem can quote a traceable reference.
@@ -121,8 +126,6 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   message: { message: 'Too many requests, please try again later.' },
 });
-
-app.use(express.json());
 
 const server = http.createServer(app);
 
@@ -356,3 +359,24 @@ initPools().catch((err) => {
     err.message,
   );
 });
+
+let isShuttingDown = false;
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`[Shutdown] Received ${signal}; closing Chromium and HTTP server...`);
+
+  const forceTimer = setTimeout(() => process.exit(0), 5000);
+  if (typeof forceTimer.unref === 'function') forceTimer.unref();
+
+  try {
+    await closeResumePdfBrowser();
+  } catch (err) {
+    console.warn('[Shutdown] Error closing PDF Chromium:', err?.message || err);
+  }
+
+  server.close(() => process.exit(0));
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
