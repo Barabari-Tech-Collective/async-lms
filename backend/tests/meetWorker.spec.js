@@ -7,7 +7,10 @@ require.cache[require.resolve('../config/googleMeet')] = {
   loaded: true,
   exports: { getGoogleMeetConfig() { throw new Error('Meet credentials are missing'); } },
 };
-require.cache[require.resolve('../services/meetQueue.service')] = { loaded: true, exports: {} };
+const enqueueMeetJob = mock.fn(async () => {});
+require.cache[require.resolve('../services/meetQueue.service')] = {
+  loaded: true, exports: { enqueueMeetJob },
+};
 const meetJobs = require('../services/meetJob.service');
 let processJob;
 require.cache[require.resolve('bullmq')] = {
@@ -21,8 +24,86 @@ const interval = mock.method(global, 'setInterval', () => {});
 pool.query = async () => ({ rows: [] });
 const { endMeetSpace, syncMeetSessions } = require('../meet-worker');
 interval.mock.restore();
-const { GoogleMeetError } = require('../services/googleMeet.service');
+const { GoogleMeetError, GoogleMeetService } = require('../services/googleMeet.service');
 const controller = require('../controllers/class.controller');
+
+test('attendance applies report-wide sorting and filtering before selecting a page', async (t) => {
+  const id = 'a43584be-c056-4c38-b746-b79af7e1442c';
+  const attendanceQueries = [];
+  pool.query = async (sql, params) => {
+    if (sql.includes('FROM classes')) {
+      return { rowCount: 1, rows: [{ status: 'ended', facilitator_id: 'owner' }] };
+    }
+    if (sql.includes('FROM attendance a')) {
+      attendanceQueries.push({ sql, params });
+      const size = params[2] === 0 ? 25 : 9;
+      return { rows: Array.from({ length: size }, () => ({ total_count: 34 })) };
+    }
+    assert.match(sql, /FROM grouped_anonymous_users/);
+    return { rows: [] };
+  };
+  const res = { json(body) { this.body = body; return this; } };
+  t.mock.method(console, 'info', () => {});
+  const req = { params: { id }, user: { id: 'owner', role: 'facilitator' } };
+  await controller.attendance({ ...req, query: { sort: 'desc', status: 'absent', search: ' Sam ' } }, res);
+  assert.match(attendanceQueries[0].sql, /ORDER BY a\.attendance_percentage DESC NULLS LAST, u\.full_name, a\.student_id\s+LIMIT/);
+  assert.match(attendanceQueries[0].sql, /a\.attendance_status = \$4/);
+  assert.deepEqual(attendanceQueries[0].params, [id, 25, 0, 'absent', 'Sam']);
+  assert.equal(res.body.data.attendance.length, 25);
+
+  await controller.attendance({ ...req, query: { page: '2', sort: 'asc' } }, res);
+  assert.match(attendanceQueries[1].sql, /ORDER BY a\.attendance_percentage ASC NULLS LAST, u\.full_name, a\.student_id\s+LIMIT/);
+  assert.deepEqual(attendanceQueries[1].params, [id, 25, 25, null, '']);
+  assert.equal(res.body.data.attendance.length, 9);
+  assert.deepEqual(res.body.pagination.attendance, { page: 2, limit: 25, totalCount: 34, totalPages: 2 });
+});
+
+test('participant pagination accepts an omitted collection and rejects invalid collections', async () => {
+  const service = Object.create(GoogleMeetService.prototype);
+  const participant = { name: 'conferenceRecords/rejoin/participants/student' };
+  const request = mock.method(service, 'request', async (_method, _path, { params }) => ({
+    data: params.pageToken ? { participants: [participant] } : { nextPageToken: 'next' },
+  }));
+
+  assert.deepEqual(await service.listParticipants('conferenceRecords/rejoin'), [participant]);
+  assert.equal(request.mock.callCount(), 2);
+  request.mock.mockImplementation(async () => ({ data: { participants: {} } }));
+  await assert.rejects(service.listParticipants('conferenceRecords/rejoin'), /expected participants collection/);
+});
+
+test('retrying failed attendance commits the pending status and job before enqueueing', async () => {
+  const id = 'a43584be-c056-4c38-b746-b79af7e1442c';
+  const job = { id: 'job', state: 'pending' };
+  const statements = [];
+  let status = 'failed';
+  pool.connect = async () => ({
+    async query(sql) {
+      statements.push(sql);
+      if (sql.includes('FOR UPDATE')) {
+        return { rowCount: 1, rows: [{ status, actual_end_at: new Date(), facilitator_id: 'owner' }] };
+      }
+      if (sql.includes('INSERT INTO meet_jobs')) return { rows: [job] };
+      if (sql.includes("SET status = 'sync_pending'")) status = 'sync_pending';
+    },
+    release() {},
+  });
+  enqueueMeetJob.mock.resetCalls();
+  enqueueMeetJob.mock.mockImplementation(async () => {
+    assert.equal(statements.at(-1), 'COMMIT');
+    assert.equal(status, 'sync_pending');
+  });
+  const req = { params: { id }, user: { id: 'owner', role: 'facilitator' } };
+  const res = {
+    status(code) { this.statusCode = code; return this; },
+    json(body) { this.body = body; return this; },
+  };
+  await controller.sync(req, res);
+  assert.equal(res.statusCode, 202);
+  assert.deepEqual(enqueueMeetJob.mock.calls[0].arguments, [job]);
+  await controller.sync(req, res);
+  assert.equal(res.statusCode, 202);
+  assert.equal(enqueueMeetJob.mock.callCount(), 1);
+});
 
 test('recovery scans for stale jobs of any operation and terminal setup failure updates the class', async () => {
   const claimToken = '2026-12-08 10:00:00.000001+00';
@@ -80,6 +161,7 @@ test('parallel classes sync their own Meet records and resume after a partial sy
   const attendance = {};
   const conferenceFilters = [];
   let failRejoinOnce = true;
+  let participantsReady = false;
   const service = {
     async listConferenceRecords({ filter }) {
       conferenceFilters.push(filter);
@@ -89,6 +171,7 @@ test('parallel classes sync their own Meet records and resume after a partial sy
     },
     async listParticipants(name) {
       assert.notEqual(name, earlier.name);
+      if (name === parallel.name && !participantsReady) return [];
       if (name === rejoin.name && failRejoinOnce) {
         failRejoinOnce = false;
         throw new GoogleMeetError('Temporary Google error', { retryable: true });
@@ -129,6 +212,13 @@ test('parallel classes sync their own Meet records and resume after a partial sy
   });
   t.mock.method(console, 'info', () => {});
 
+  await assert.rejects(
+    syncMeetSessions({ class_id: 'b' }, service, { retryEmptyParticipants: true }),
+    { retryable: true, message: /has not returned any participants/ },
+  );
+  assert.equal(attendance.b, undefined);
+  participantsReady = true;
+
   await Promise.all([
     assert.rejects(syncMeetSessions({ class_id: 'a' }, service), { retryable: true }),
     syncMeetSessions({ class_id: 'b' }, service),
@@ -139,8 +229,8 @@ test('parallel classes sync their own Meet records and resume after a partial sy
   assert.equal(stored.a.size, 2);
   assert.equal(rows.a.status, 'ended');
   assert.equal(rows.b.status, 'ended');
-  assert.deepEqual(attendance, { a: [60, 100, 'present'], b: [15, 25, 'absent'] });
-  assert.equal(conferenceFilters.length, 3);
+  assert.deepEqual(attendance, { a: [60, 66.67, 'absent'], b: [15, 16.67, 'absent'] });
+  assert.equal(conferenceFilters.length, 4);
 });
 
 test('End rejects a future class before queuing a job or contacting Google Meet', async (t) => {

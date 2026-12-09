@@ -641,22 +641,37 @@ exports.sync = async (req, res) => {
   const startedAt = Date.now();
   try {
     requireUuid(req.params.id, 'classId');
-    const result = await pool.query('SELECT * FROM classes WHERE id = $1', [req.params.id]);
-    if (!result.rowCount) return res.status(404).json({ message: 'Class was not found' });
-    const row = result.rows[0];
-    if (!isAdmin(req) && row.facilitator_id !== req.user.id) return res.status(403).json({ message: 'You do not own this class' });
-    if (!row.actual_end_at || !['sync_pending', 'failed'].includes(row.status)) {
-      return res.status(409).json({
-        message: row.status === 'ended'
+    const client = await pool.connect();
+    let job;
+    try {
+      await client.query('BEGIN');
+      const result = await client.query('SELECT * FROM classes WHERE id = $1 FOR UPDATE', [req.params.id]);
+      if (!result.rowCount) throw Object.assign(new Error('Class was not found'), { status: 404 });
+      const row = result.rows[0];
+      if (!isAdmin(req) && row.facilitator_id !== req.user.id) throw Object.assign(new Error('You do not own this class'), { status: 403 });
+      if (!row.actual_end_at || !['sync_pending', 'processing', 'failed'].includes(row.status)) {
+        const message = row.status === 'ended'
           ? 'Attendance is already completed and cannot be resynchronized'
-          : 'Class is not ready for attendance synchronization',
-      });
+          : 'Class is not ready for attendance synchronization';
+        throw Object.assign(new Error(message), { status: 409 });
+      }
+      if (row.status === 'failed') {
+        job = await createMeetJob({
+          client,
+          classId: req.params.id,
+          operation: 'sync_meet_sessions',
+          idempotencyKey: `class:${req.params.id}:sync-meet-sessions`,
+        });
+        await client.query("UPDATE classes SET status = 'sync_pending', updated_at = NOW() WHERE id = $1", [req.params.id]);
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
     }
-    const job = await createMeetJob({
-      classId: req.params.id,
-      operation: 'sync_meet_sessions',
-      idempotencyKey: `class:${req.params.id}:sync-meet-sessions`,
-    });
+    if (!job) return res.status(202).json({ success: true, message: 'Attendance synchronization is already in progress' });
     await enqueueMeetJob(job);
     console.info(JSON.stringify({
       component: 'class-controller',
@@ -719,6 +734,12 @@ exports.attendance = async (req, res) => {
       });
     }
     const { page, limit, offset } = getPagination(req, 25);
+    const { sort, status: statusFilter, search } = req.query;
+    const attendanceOrder = sort === 'desc'
+      ? 'a.attendance_percentage DESC NULLS LAST,'
+      : sort === 'asc' ? 'a.attendance_percentage ASC NULLS LAST,' : '';
+    const filteredStatus = ['present', 'absent'].includes(statusFilter) ? statusFilter : null;
+    const searchText = typeof search === 'string' ? search.trim() : '';
     const [result, sessions] = await Promise.all([
       pool.query(
         `SELECT a.id, a.class_id, a.student_id, a.attended_minutes,
@@ -733,9 +754,12 @@ exports.attendance = async (req, res) => {
               WHERE cs.class_id = a.class_id AND cs.student_id = a.student_id
                 AND cs.roster_status = 'eligible'
             )
-          ORDER BY u.full_name, a.student_id
+            AND ($4::text IS NULL OR a.attendance_status = $4)
+            AND ($5 = '' OR strpos(lower(u.full_name), lower($5)) > 0
+                         OR strpos(lower(u.email), lower($5)) > 0)
+          ORDER BY ${attendanceOrder} u.full_name, a.student_id
           LIMIT $2 OFFSET $3`,
-        [req.params.id, limit, offset],
+        [req.params.id, limit, offset, filteredStatus, searchText],
       ),
       pool.query(
         `WITH anonymous_sessions AS (

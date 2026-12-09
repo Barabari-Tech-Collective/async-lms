@@ -100,6 +100,7 @@ async function processMeetJob(job) {
       claimedJob = await claimMeetJob(meetJob.id);
       continue;
     }
+    job.discard();
     throw new Error(`Meet job ${meetJob.id} cannot be claimed from state ${current.state}`);
   }
 
@@ -110,8 +111,9 @@ async function processMeetJob(job) {
       console.error(`[meet-worker] heartbeat failed for job=${claimedJob.id}: ${error.message}`);
     });
   }, 30_000);
+  const attemptsRemaining = claimedJob.attempt_count < (job.opts.attempts || 3);
   try {
-    await executeOperation(claimedJob);
+    await executeOperation(claimedJob, { retryEmptyParticipants: attemptsRemaining });
     await markMeetJobSucceeded(claimedJob);
   } catch (error) {
     const retryable =
@@ -149,7 +151,7 @@ async function processMeetJob(job) {
       return;
     }
 
-    if (retryable && claimedJob.attempt_count < (job.opts.attempts || 3)) {
+    if (retryable && attemptsRemaining) {
       await markMeetJobRetrying(claimedJob, error, retryDelay);
       throw error;
     }
@@ -167,13 +169,14 @@ async function processMeetJob(job) {
     }
 
     await markMeetJobFailed(claimedJob, error);
+    if (claimedJob.operation === 'sync_meet_sessions') job.discard();
     throw error;
   } finally {
     clearInterval(heartbeat);
   }
 }
 
-async function executeOperation(meetJob) {
+async function executeOperation(meetJob, options) {
   if (meetJob.operation === 'sync_calendar_event') return syncCalendarEvent(meetJob);
   const service = getService();
 
@@ -183,7 +186,7 @@ async function executeOperation(meetJob) {
     case 'end_meet_space':
       return endMeetSpace(meetJob, service);
     case 'sync_meet_sessions':
-      return syncMeetSessions(meetJob, service);
+      return syncMeetSessions(meetJob, service, options);
     case 'sync_recordings':
       return syncRecordings(meetJob, service);
     case 'cleanup_memberships':
@@ -390,7 +393,7 @@ async function endMeetSpace(meetJob, service) {
   logTiming('end_meet_space', meetJob.class_id, 'total', startedAt);
 }
 
-async function syncMeetSessions(meetJob, service) {
+async function syncMeetSessions(meetJob, service, { retryEmptyParticipants = false } = {}) {
   const startedAt = Date.now();
   const result = await pool.query(
     `SELECT id, meet_space_name, meet_uri, scheduled_start_at, actual_end_at,
@@ -441,12 +444,17 @@ async function syncMeetSessions(meetJob, service) {
     );
   }
   const participantSessionStartedAt = Date.now();
+  let foundParticipants = false;
   for (const record of overlappingRecords) {
     const participants = await service.listParticipants(record.name);
+    if (participants.length) foundParticipants = true;
     await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
       const sessions = await service.listParticipantSessions(participant.name);
       await saveMeetSessions(meetJob.class_id, record, participant, sessions);
     });
+  }
+  if (!foundParticipants && retryEmptyParticipants) {
+    throw new GoogleMeetError('Google Meet has not returned any participants yet', { retryable: true });
   }
   logTiming('sync_meet_sessions', meetJob.class_id, 'participant_sessions', participantSessionStartedAt, {
     concurrency: PARTICIPANT_SESSION_CONCURRENCY,

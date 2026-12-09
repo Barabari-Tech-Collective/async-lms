@@ -38,7 +38,7 @@ test('calculateAttendanceMetrics merges overlapping sessions', () => {
   assert.deepEqual(result[0], {
     studentId: 'student-1',
     attendedMinutes: 70,
-    attendancePercentage: 100,
+    attendancePercentage: 77.78,
     attendanceStatus: 'present',
   });
 });
@@ -60,7 +60,7 @@ test('calculateAttendanceMetrics clips sessions to the class window and grace pe
 
 test('calculateAttendanceMetrics applies the configured attendance threshold', () => {
   const result = calculateAttendanceMetrics(
-    classRow(),
+    classRow({ actual_end_at: '2026-01-01T11:00:00.000Z' }),
     [{ student_id: 'student-1' }],
     [{
       matched_student_id: 'student-1',
@@ -74,14 +74,43 @@ test('calculateAttendanceMetrics applies the configured attendance threshold', (
   assert.equal(result[0].attendanceStatus, 'present');
 });
 
-test('attendance for the entire planned class stays at 100% when End is clicked late', () => {
+test('attendance uses the capped duration when a class ends beyond grace', () => {
   const [result] = calculateAttendanceMetrics(classRow(), [{ student_id: 'student-1' }], [{
     matched_student_id: 'student-1',
     joined_at: '2026-01-01T10:00:00Z',
     left_at: '2026-01-01T11:00:00Z',
   }]);
-  assert.equal(result.attendancePercentage, 100);
+  assert.equal(result.attendancePercentage, 66.67);
+  assert.equal(result.attendanceStatus, 'absent');
+});
+
+test('one minute attended in a class that ends two minutes after its start is 50%', () => {
+  const [result] = calculateAttendanceMetrics(
+    classRow({ actual_end_at: '2026-01-01T10:02:00.000Z', attendance_threshold_percent: 50 }),
+    [{ student_id: 'student-1' }],
+    [{
+      matched_student_id: 'student-1',
+      joined_at: '2026-01-01T10:01:00.000Z',
+      left_at: '2026-01-01T10:02:00.000Z',
+    }],
+  );
+  assert.equal(result.attendedMinutes, 1);
+  assert.equal(result.attendancePercentage, 50);
   assert.equal(result.attendanceStatus, 'present');
+});
+
+test('attendance uses the actual end when a class ends within grace', () => {
+  const [result] = calculateAttendanceMetrics(
+    classRow({ actual_end_at: '2026-01-01T11:10:00.000Z', grace_period_minutes: 15 }),
+    [{ student_id: 'student-1' }],
+    [{
+      matched_student_id: 'student-1',
+      joined_at: '2026-01-01T10:35:00.000Z',
+      left_at: '2026-01-01T11:15:00.000Z',
+    }],
+  );
+  assert.equal(result.attendedMinutes, 35);
+  assert.equal(result.attendancePercentage, 50);
 });
 
 test('missing conference data produces a retryable error', () => {

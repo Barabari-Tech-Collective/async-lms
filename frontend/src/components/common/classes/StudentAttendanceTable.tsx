@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react';
 import { ArrowUpDown, Search, Users, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -18,14 +17,14 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { cn } from '@/lib/utils';
-import type { AttendanceRow } from '@/services/classes';
+import type { AttendanceFilters, AttendanceRow } from '@/services/classes';
 import { formatDurationMinutes } from '@/utils/classSchedule';
-
-export type AttendanceStatusFilter = 'all' | 'present' | 'absent';
-export type AttendanceSortOrder = 'default' | 'desc' | 'asc';
 
 export interface StudentAttendanceTableProps {
   rows: AttendanceRow[];
+  filters: AttendanceFilters;
+  onFiltersChange: (filters: AttendanceFilters) => void;
+  loading: boolean;
   onSelectStudent: (row: AttendanceRow) => void;
   formatMetric?: (value: number | string | null, unit: string) => string;
 }
@@ -50,12 +49,7 @@ function formatStatusLabel(status: string) {
   return status.replaceAll('_', ' ');
 }
 
-function toNumericPercentage(value: number | string | null | undefined) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : -1;
-}
-
-const STATUS_FILTERS: { value: AttendanceStatusFilter; label: string }[] = [
+const STATUS_FILTERS: { value: AttendanceFilters['status']; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'present', label: 'Present' },
   { value: 'absent', label: 'Absent' },
@@ -63,60 +57,15 @@ const STATUS_FILTERS: { value: AttendanceStatusFilter; label: string }[] = [
 
 export function StudentAttendanceTable({
   rows,
+  filters,
+  onFiltersChange,
+  loading,
   onSelectStudent,
   formatMetric = defaultFormatMetric,
 }: StudentAttendanceTableProps) {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] =
-    useState<AttendanceStatusFilter>('all');
-  const [sortOrder, setSortOrder] = useState<AttendanceSortOrder>('default');
-
-  const filteredAndSortedRows = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-
-    const filtered = rows.filter((row) => {
-      if (
-        statusFilter !== 'all' &&
-        row.attendance_status.toLowerCase() !== statusFilter
-      ) {
-        return false;
-      }
-
-      if (query) {
-        const nameMatch = row.full_name.toLowerCase().includes(query);
-        const emailMatch = row.email.toLowerCase().includes(query);
-        if (!nameMatch && !emailMatch) {
-          return false;
-        }
-      }
-
-      return true;
-    });
-
-    if (sortOrder === 'default') {
-      return filtered;
-    }
-
-    return [...filtered].sort((a, b) => {
-      const aPct = toNumericPercentage(a.attendance_percentage);
-      const bPct = toNumericPercentage(b.attendance_percentage);
-      return sortOrder === 'desc' ? bPct - aPct : aPct - bPct;
-    });
-  }, [rows, searchQuery, statusFilter, sortOrder]);
-
-  const hasActiveFilters =
-    searchQuery.trim().length > 0 || statusFilter !== 'all';
-
-  if (rows.length === 0) {
-    return (
-      <div className='rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10 text-center'>
-        <Users className='mx-auto mb-2.5 h-8 w-8 text-slate-400' />
-        <p className='text-sm font-medium text-slate-700'>
-          No attendance records were found.
-        </p>
-      </div>
-    );
-  }
+  const { search, status, sort } = filters;
+  const hasActiveFilters = search.trim().length > 0 || status !== 'all';
+  const clearFilters = () => onFiltersChange({ ...filters, search: '', status: 'all' });
 
   return (
     <div className='space-y-4'>
@@ -126,16 +75,16 @@ export function StudentAttendanceTable({
           <Search className='pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400' />
           <Input
             type='text'
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
+            value={search}
+            onChange={(event) => onFiltersChange({ ...filters, search: event.target.value })}
             placeholder='Search by name or email…'
             aria-label='Search students by name or email'
             className='h-9 rounded-xl border-slate-200 bg-white pl-9 pr-8 text-sm text-[#1e2653] placeholder:text-slate-400'
           />
-          {searchQuery && (
+          {search && (
             <button
               type='button'
-              onClick={() => setSearchQuery('')}
+              onClick={() => onFiltersChange({ ...filters, search: '' })}
               aria-label='Clear student search'
               className='absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600'
             >
@@ -151,14 +100,14 @@ export function StudentAttendanceTable({
             className='inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5'
           >
             {STATUS_FILTERS.map((option) => {
-              const active = statusFilter === option.value;
+              const active = status === option.value;
               return (
                 <Button
                   key={option.value}
                   type='button'
                   size='xs'
                   variant='ghost'
-                  onClick={() => setStatusFilter(option.value)}
+                  onClick={() => onFiltersChange({ ...filters, status: option.value })}
                   aria-pressed={active}
                   className={cn(
                     'h-7 rounded-lg px-3 text-xs font-semibold transition-colors',
@@ -174,9 +123,9 @@ export function StudentAttendanceTable({
           </div>
 
           <Select
-            value={sortOrder}
+            value={sort}
             onValueChange={(value) =>
-              setSortOrder(value as AttendanceSortOrder)
+              onFiltersChange({ ...filters, sort: value as AttendanceFilters['sort'] })
             }
           >
             <SelectTrigger
@@ -188,7 +137,7 @@ export function StudentAttendanceTable({
               <SelectValue placeholder='Sort attendance' />
             </SelectTrigger>
             <SelectContent className='rounded-xl'>
-              <SelectItem value='default'>Default order</SelectItem>
+              <SelectItem value='default'>Name: A to Z</SelectItem>
               <SelectItem value='desc'>Attendance: Highest to Lowest</SelectItem>
               <SelectItem value='asc'>Attendance: Lowest to Highest</SelectItem>
             </SelectContent>
@@ -196,18 +145,11 @@ export function StudentAttendanceTable({
         </div>
       </div>
 
-      {/* Result summary when filtered */}
       {hasActiveFilters && (
-        <div className='flex items-center justify-between text-xs text-slate-500'>
-          <span>
-            Showing {filteredAndSortedRows.length} of {rows.length} students
-          </span>
+        <div className='flex justify-end text-xs'>
           <button
             type='button'
-            onClick={() => {
-              setSearchQuery('');
-              setStatusFilter('all');
-            }}
+            onClick={clearFilters}
             className='font-medium text-[#333d7c] hover:text-[#1e2653] hover:underline'
           >
             Clear filters
@@ -215,28 +157,14 @@ export function StudentAttendanceTable({
         </div>
       )}
 
-      {/* Table or Filtered Empty State */}
-      {filteredAndSortedRows.length === 0 ? (
+      {loading ? (
+        <p role='status' className='text-sm text-slate-500'>Loading attendance…</p>
+      ) : rows.length === 0 ? (
         <div className='rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10 text-center'>
-          <Search className='mx-auto mb-2.5 h-7 w-7 text-slate-400' />
+          <Users className='mx-auto mb-2.5 h-7 w-7 text-slate-400' />
           <p className='text-sm font-semibold text-[#1e2653]'>
-            No matching students found
+            {hasActiveFilters ? 'No matching students found' : 'No attendance records were found.'}
           </p>
-          <p className='mt-1 text-xs text-slate-500'>
-            Try adjusting your search query or attendance status filter.
-          </p>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            className='mt-4 rounded-xl border-slate-200 text-[#1e2653]'
-            onClick={() => {
-              setSearchQuery('');
-              setStatusFilter('all');
-            }}
-          >
-            Reset filters
-          </Button>
         </div>
       ) : (
         <div className='overflow-hidden rounded-xl border border-slate-200'>
@@ -251,7 +179,7 @@ export function StudentAttendanceTable({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filteredAndSortedRows.map((row) => (
+              {rows.map((row) => (
                 <TableRow key={row.student_id}>
                   <TableCell>
                     <button

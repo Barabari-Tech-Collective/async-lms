@@ -148,6 +148,10 @@ export async function endScheduledClass(id: string) {
   await api.post(`/classes/${id}/end`, undefined, { timeout: 15000 });
 }
 
+export async function retryClassAttendance(id: string) {
+  await api.post(`/classes/${id}/sync`, undefined, { timeout: 15000 });
+}
+
 export async function getClassDetails(id: string, page: number) {
   const { data } = await api.get<{ data: ClassDetails; pagination: Pagination }>(`/classes/${id}`, {
     params: { page, limit: 25 },
@@ -155,7 +159,13 @@ export async function getClassDetails(id: string, page: number) {
   return data;
 }
 
-export async function getClassAttendance(id: string, page: number) {
+export type AttendanceFilters = {
+  sort: 'default' | 'desc' | 'asc';
+  status: 'all' | 'present' | 'absent';
+  search: string;
+};
+
+export async function getClassAttendance(id: string, page: number, filters?: AttendanceFilters) {
   const { data } = await api.get<{
     ready: boolean;
     data: {
@@ -163,8 +173,11 @@ export async function getClassAttendance(id: string, page: number) {
       attendance: AttendanceRow[];
       anonymousUsers: { displayName: string; participantType: string; joinedAt: string; leftAt: string | null }[];
     };
-    pagination?: { attendance: Pagination; anonymousUsers: Pagination };
-  }>(`/classes/${id}/attendance`, { params: { page } });
+    pagination?: {
+      attendance: Pagination & { page: number; limit: number; totalCount: number };
+      anonymousUsers: Pagination;
+    };
+  }>(`/classes/${id}/attendance`, { params: { page, ...filters } });
   return data;
 }
 

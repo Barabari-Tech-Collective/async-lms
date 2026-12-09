@@ -274,15 +274,17 @@ class GoogleMeetService {
         params: { ...params, pageToken },
       });
       const body = response.data || {};
-      if (['recordings', 'conferenceRecords'].includes(collectionKey) && body[collectionKey] == null) {
-        body[collectionKey] = [];
-      }
-      if (!Array.isArray(body[collectionKey])) {
+      const collection = body[collectionKey];
+      const isEmptyPage =
+        (collectionKey === 'participants' && collection === undefined &&
+          response.data && typeof response.data === 'object' && !Array.isArray(response.data)) ||
+        (['recordings', 'conferenceRecords'].includes(collectionKey) && collection == null);
+      if (!isEmptyPage && !Array.isArray(collection)) {
         throw new GoogleMeetError(
           `Google Meet response did not contain the expected ${collectionKey} collection`,
         );
       }
-      items.push(...body[collectionKey]);
+      if (!isEmptyPage) items.push(...collection);
       pageToken = body.nextPageToken || null;
     } while (pageToken);
 

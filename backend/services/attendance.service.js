@@ -4,8 +4,8 @@ function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
   const graceEnd = plannedEnd + Number(classRow.grace_period_minutes || 0) * 60000;
   const actualEnd = new Date(classRow.actual_end_at).getTime();
   const windowEnd = Math.min(actualEnd, graceEnd);
-  const durationMs = plannedEnd - windowStart;
-  if (!(durationMs > 0) || !(windowEnd > windowStart)) {
+  const durationMs = windowEnd - windowStart;
+  if (!(plannedEnd > windowStart) || !(durationMs > 0)) {
     if (sessionRows.length === 0) {
       return rosterRows.map((student) => ({
         studentId: student.student_id,

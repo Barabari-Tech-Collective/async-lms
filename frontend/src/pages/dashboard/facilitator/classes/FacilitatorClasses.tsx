@@ -86,9 +86,10 @@ import {
   listClasses,
   listClassCourses,
   loadClassAudience,
+  retryClassAttendance,
   updateScheduledClass,
 } from '@/services/classes';
-import type { AttendanceRow, ClassFilter } from '@/services/classes';
+import type { AttendanceFilters, AttendanceRow, ClassFilter } from '@/services/classes';
 
 const pendingStatuses = ['creating', 'ending', 'sync_pending', 'processing'];
 const primaryButton =
@@ -1534,6 +1535,12 @@ function ClassAttendance({
   const [page, setPage] = useState(1);
   const [anonymousPage, setAnonymousPage] = useState(1);
   const [student, setStudent] = useState<AttendanceRow | null>(null);
+  const [attendanceFilters, setAttendanceFilters] = useState<AttendanceFilters>({
+    sort: 'desc',
+    status: 'all',
+    search: '',
+  });
+  const queryClient = useQueryClient();
 
   const details = useQuery({
     queryKey: ['class-details', item.id, page],
@@ -1548,10 +1555,18 @@ function ClassAttendance({
 
   const current = details.data?.data;
   const status = current?.status ?? item.status;
+  const canRetryAttendance = status === 'failed' && Boolean((current ?? item).actualEndAt);
+  const retryAttendance = useMutation({
+    mutationFn: () => retryClassAttendance(item.id),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['class-details', item.id] }),
+      queryClient.invalidateQueries({ queryKey: ['facilitator-classes'] }),
+    ]),
+  });
 
   const report = useQuery({
-    queryKey: ['class-attendance', item.id, page],
-    queryFn: () => getClassAttendance(item.id, page),
+    queryKey: ['class-attendance', item.id, page, attendanceFilters],
+    queryFn: () => getClassAttendance(item.id, page, attendanceFilters),
     enabled: status === 'ended',
     refetchInterval: (query) =>
       query.state.data?.ready === false && query.state.status !== 'error'
@@ -1566,13 +1581,19 @@ function ClassAttendance({
   });
 
   const rows = report.data?.ready ? report.data.data.attendance : undefined;
+  const attendancePagination = report.data?.pagination?.attendance;
   const unmatched = anonymousPage === page ? report : anonymous;
   const isRefreshing =
+    retryAttendance.isPending ||
     details.isFetching ||
     (status === 'ended' &&
       (report.isFetching || (anonymousPage !== page && anonymous.isFetching)));
 
   function handleRefresh() {
+    if (canRetryAttendance) {
+      retryAttendance.mutate();
+      return;
+    }
     void details.refetch();
     if (status === 'ended') {
       void report.refetch();
@@ -1688,14 +1709,20 @@ function ClassAttendance({
               variant='secondary'
               disabled={isRefreshing}
               onClick={handleRefresh}
-              aria-label='Refresh class details'
+              aria-label={canRetryAttendance ? 'Retry attendance sync' : 'Refresh class details'}
               className='rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 h-10 px-4 font-semibold'
             >
               <RefreshCw
                 className={cn('w-3.5 h-3.5', isRefreshing && 'animate-spin')}
                 aria-hidden='true'
               />
-              <span>{isRefreshing ? 'Refreshing…' : 'Refresh'}</span>
+              <span>
+                {retryAttendance.isPending
+                  ? 'Retrying…'
+                  : canRetryAttendance
+                    ? 'Retry attendance sync'
+                    : isRefreshing ? 'Refreshing…' : 'Refresh'}
+              </span>
             </Button>
             {current?.canJoin && (
               <Button
@@ -1910,9 +1937,9 @@ function ClassAttendance({
                 : 'Google Meet setup failed. This class is unavailable.'}
             </p>
           )}
-          {status === 'ended' && report.isFetching && (
-            <p role='status' className='text-sm text-slate-500'>
-              Loading attendance…
+          {canRetryAttendance && retryAttendance.isError && (
+            <p role='alert' className='text-sm text-rose-700'>
+              {classError(retryAttendance.error)}
             </p>
           )}
           {report.isError && (
@@ -1931,7 +1958,7 @@ function ClassAttendance({
             </p>
           )}
 
-          {!rows && !!current?.students.length && (
+          {status !== 'ended' && !!current?.students.length && (
             <div className='overflow-hidden rounded-xl border border-slate-200'>
               <Table>
                 <TableHeader className='bg-slate-50'>
@@ -1979,19 +2006,31 @@ function ClassAttendance({
               </p>
             )}
 
-          {rows && (
+          {status === 'ended' && !report.isError && (
             <StudentAttendanceTable
-              rows={rows}
+              rows={rows ?? []}
+              filters={attendanceFilters}
+              onFiltersChange={(filters) => {
+                setAttendanceFilters(filters);
+                setPage(1);
+              }}
+              loading={report.isPending || report.data?.ready === false}
               onSelectStudent={setStudent}
               formatMetric={formatMetric}
             />
           )}
 
+          {rows && attendancePagination && (
+            <p className='text-sm text-slate-500'>
+              {rows.length} {rows.length === 1 ? 'student' : 'students'} on this page
+              {' · '}{attendancePagination.totalCount} {attendancePagination.totalCount === 1 ? 'student' : 'students'}
+              {attendanceFilters.status === 'all' && !attendanceFilters.search.trim() ? ' total' : ' matching filters'}
+            </p>
+          )}
           <ClassPagination
             page={page}
             total={
-              report.data?.pagination?.attendance.totalPages ??
-              details.data?.pagination.totalPages ??
+              (status === 'ended' ? attendancePagination?.totalPages : details.data?.pagination.totalPages) ??
               1
             }
             onChange={setPage}
