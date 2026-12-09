@@ -121,7 +121,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     if (reason.includes('timeout') || reason.includes('timed out')) {
       return 'Evaluation Timeout';
     }
-    if (reason.includes('format') || reason.includes('unsupported') || reason.includes('extension') || reason.includes('xlsx') || reason.includes('host') || reason.includes('source') || reason.includes('invalid url')) {
+    if (/\binvalid format\b|\bunsupported format\b|\bfile format\b|\bwrong format\b|\bformat error\b/.test(reason) || reason.includes('unsupported') || reason.includes('extension') || reason.includes('xlsx') || reason.includes('host') || reason.includes('source') || reason.includes('invalid url')) {
       return 'Invalid Format';
     }
     if (reason.includes('empty') || reason.includes('not found') || reason.includes('404')) {

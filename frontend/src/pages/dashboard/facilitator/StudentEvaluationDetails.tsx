@@ -398,7 +398,7 @@ export default function StudentEvaluationDetails() {
     if (isPermissionOrAccessFailure) return 'Permission Denied';
     if (failureReason.includes('google drive') || failureReason.includes('drive.google')) return 'Drive Link Restricted';
     if (failureReason.includes('timeout')) return 'Evaluation Timeout';
-    if (failureReason.includes('format') || failureReason.includes('xlsx') || failureReason.includes('sql')) return 'Invalid Format';
+    if (/\binvalid format\b|\bunsupported format\b|\bfile format\b|\bwrong format\b|\bformat error\b/.test(failureReason) || failureReason.includes('xlsx') || failureReason.includes('sql')) return 'Invalid Format';
     if (failureReason.includes('not found') || failureReason.includes('empty')) return 'File Not Found';
     return '';
   }, [failureReason, isPermissionOrAccessFailure]);
@@ -549,7 +549,7 @@ export default function StudentEvaluationDetails() {
                     <p className="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Total Score</p>
                     <div className="flex items-baseline justify-end gap-1">
                       <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-                        {isPending || isRowUnevaluated || isFailed ? '—' : marks}
+                        {isPending || isRowUnevaluated || (isFailed && !(Number(marks) > 0)) ? '—' : marks}
                       </span>
                       <span className="text-sm font-semibold text-slate-400">/ {maxScore}</span>
                     </div>

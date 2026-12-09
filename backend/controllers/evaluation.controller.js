@@ -16,6 +16,92 @@ const EVALUATOR_APIS = {
   SQL: 'SQL Database Evaluator',
 };
 
+const ACCESS_FAILURE_PHRASES = [
+  'private or restricted',
+  'permission denied',
+  'access denied',
+  'anyone with the link',
+  'returned an html web page instead of',
+  'returned an html preview',
+  'empty submission — no sql',
+  'no sql content was found',
+  'not public',
+  'repository not found',
+  'could not read username',
+  'authentication failed',
+];
+
+function isAccessFailureSummary(text) {
+  const lower = String(text || '').toLowerCase();
+  return ACCESS_FAILURE_PHRASES.some((phrase) => lower.includes(phrase));
+}
+
+async function reconcileEvaluationRow(row, presignFn) {
+  let effectiveMarks = row.marks;
+  let effectiveStatus = row.status;
+  let fb = row.feedback;
+  let hasScoredBreakdown = false;
+
+  if (fb) {
+    if (typeof fb === 'string') {
+      try { fb = JSON.parse(fb); } catch {}
+    }
+    if (fb && typeof fb === 'object') {
+      const bList = fb.breakdown || fb.rubric_breakdown;
+      if (Array.isArray(bList) && bList.length > 0) {
+        const bMax = bList.reduce((acc, it) => acc + (Number(it.max ?? it.max_marks ?? it.weight ?? 0)), 0);
+        const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
+        hasScoredBreakdown = bList.some((it) => Number(it?.awarded ?? it?.score ?? it?.points ?? it?.marks ?? 0) > 0);
+        if (bMax > 0) {
+          effectiveMarks = Math.min(100, Math.round((bSum / bMax) * 100 * 100) / 100);
+        } else if (bSum > 0) {
+          effectiveMarks = Math.min(100, Math.round(bSum * 100) / 100);
+        }
+      }
+    }
+  }
+
+  const fbSummary = String(
+    (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
+  ).toLowerCase();
+  const isAccessFailure = isAccessFailureSummary(fbSummary);
+
+  // Heal rows previously misclassified as 'failed' because React/rubric evaluator returned status='failed' for <50% score
+  if (effectiveStatus === 'failed' && (Number(effectiveMarks) > 0 || hasScoredBreakdown) && !isAccessFailure) {
+    effectiveStatus = 'completed';
+    if (fb && typeof fb === 'object' && typeof fb.summary === 'string' && fb.summary.startsWith('Evaluation Failed: ')) {
+      fb = { ...fb, summary: fb.summary.slice('Evaluation Failed: '.length) };
+    }
+    if (row.id) {
+      pool.query(
+        `UPDATE evaluation_results SET status = 'completed', marks = $1, feedback = $2::jsonb WHERE id = $3`,
+        [effectiveMarks, JSON.stringify(fb), row.id],
+      ).catch(() => {});
+    }
+  } else if (
+    effectiveStatus !== 'failed' &&
+    effectiveStatus !== 'pending' &&
+    effectiveStatus !== 'evaluating' &&
+    effectiveStatus !== 'running' &&
+    (Number(effectiveMarks) === 0 || Number(row.marks) === 0) &&
+    (isAccessFailure || fbSummary.includes('evaluation failed'))
+  ) {
+    effectiveStatus = 'failed';
+    if (row.id) {
+      pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
+    }
+  }
+
+  return {
+    ...row,
+    status: effectiveStatus,
+    marks: effectiveMarks,
+    feedback: fb,
+    submission_link: await presignFn(row.submission_link),
+    submission_file_url: await presignFn(row.submission_file_url),
+  };
+}
+
 // Robust retry for internal evaluator HTTP requests to absorb brief service restarts or wakeups.
 async function postToEvaluatorWithRetry(url, payload, config, maxRetries = 4) {
   let attempt = 0;
@@ -1602,29 +1688,22 @@ exports.syncEvaluationStatus = async (req, res) => {
                 }
               }
 
-              // Universal access & failure detection across all evaluators (SQL, Excel, React, Backend, Python, JS, Visual)
+              const bList = feedback && typeof feedback === 'object' ? (feedback.breakdown || feedback.rubric_breakdown) : null;
+              const hasScoredBreakdown = Array.isArray(bList) && bList.some((it) => Number(it?.awarded ?? it?.score ?? it?.points ?? it?.marks ?? 0) > 0);
+
+              // Universal access & failure detection across all evaluators (SQL, Excel, React, Backend, Python, JS, Visual).
+              // Note: React/rubric evaluators set status='failed' when score < 50% pass threshold;
+              // that is a graded outcome (evaluation_status='COMPLETED' or scored breakdown), NOT an evaluation crash.
               const isExplicitFailure =
                 finalData?.evaluation_status === 'FAILED' ||
-                finalData?.status === 'failed' ||
-                finalData?.success === false;
+                finalData?.success === false ||
+                (finalData?.status === 'failed' && finalData?.evaluation_status !== 'COMPLETED' && Number(marks) === 0 && !hasScoredBreakdown);
 
               const fbSummary = String(
                 (typeof feedback === 'object' ? (feedback?.summary || feedback?.issues?.[0]) : feedback) || ''
               ).toLowerCase();
 
-              const isAccessOrPermissionFailure =
-                fbSummary.includes('private or restricted') ||
-                fbSummary.includes('permission denied') ||
-                fbSummary.includes('access denied') ||
-                fbSummary.includes('anyone with the link') ||
-                fbSummary.includes('returned an html web page instead of') ||
-                fbSummary.includes('returned an html preview') ||
-                fbSummary.includes('empty submission — no sql') ||
-                fbSummary.includes('no sql content was found') ||
-                fbSummary.includes('not public') ||
-                fbSummary.includes('repository not found') ||
-                fbSummary.includes('could not read username') ||
-                fbSummary.includes('authentication failed');
+              const isAccessOrPermissionFailure = isAccessFailureSummary(fbSummary);
 
               if (isExplicitFailure || (marks === 0 && isAccessOrPermissionFailure)) {
                 rowStatus = 'failed';
@@ -1864,59 +1943,7 @@ exports.getResultsByAssignment = async (req, res) => {
       );
 
       const results = await Promise.all(
-        resultsRes.rows.map(async (row) => {
-          let effectiveMarks = row.marks;
-          let effectiveStatus = row.status;
-          let fb = row.feedback;
-          if (row.feedback) {
-            if (typeof fb === 'string') {
-              try { fb = JSON.parse(fb); } catch {}
-            }
-            if (fb && typeof fb === 'object') {
-              const bList = fb.breakdown || fb.rubric_breakdown;
-              if (Array.isArray(bList) && bList.length > 0) {
-                const bMax = bList.reduce((acc, it) => acc + (Number(it.max ?? it.max_marks ?? it.weight ?? 0)), 0);
-                const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
-                if (bMax > 0) {
-                  effectiveMarks = Math.min(100, Math.round((bSum / bMax) * 100 * 100) / 100);
-                } else if (bSum > 0) {
-                  effectiveMarks = Math.min(100, Math.round(bSum * 100) / 100);
-                }
-              }
-            }
-          }
-          const fbSummary = String(
-            (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
-          ).toLowerCase();
-          if (
-            effectiveStatus !== 'failed' &&
-            effectiveStatus !== 'pending' &&
-            effectiveStatus !== 'evaluating' &&
-            effectiveStatus !== 'running' &&
-            (effectiveMarks === 0 || row.marks === 0) &&
-            (
-              fbSummary.includes('private or restricted') ||
-              fbSummary.includes('permission denied') ||
-              fbSummary.includes('access denied') ||
-              fbSummary.includes('anyone with the link') ||
-              fbSummary.includes('returned an html web page instead of') ||
-              fbSummary.includes('could not read username') ||
-              fbSummary.includes('authentication failed') ||
-              fbSummary.includes('no sql content was found') ||
-              fbSummary.includes('evaluation failed')
-            )
-          ) {
-            effectiveStatus = 'failed';
-            pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
-          }
-          return {
-            ...row,
-            status: effectiveStatus,
-            marks: effectiveMarks,
-            submission_link: await presignS3Url(row.submission_link),
-            submission_file_url: await presignS3Url(row.submission_file_url),
-          };
-        }),
+        resultsRes.rows.map((row) => reconcileEvaluationRow(row, presignS3Url)),
       );
 
       // Also fetch any NEW submissions that arrived after the evaluation was triggered
@@ -2278,53 +2305,7 @@ exports.getEvaluationResults = async (req, res) => {
     );
 
     const results = await Promise.all(
-      resultsRes.rows.map(async (row) => {
-        let effectiveMarks = row.marks;
-        let effectiveStatus = row.status;
-        let fb = row.feedback;
-        if (row.feedback) {
-          if (typeof fb === 'string') {
-            try { fb = JSON.parse(fb); } catch {}
-          }
-          if (fb && typeof fb === 'object') {
-            const bList = fb.breakdown || fb.rubric_breakdown;
-            if (Array.isArray(bList) && bList.length > 0) {
-              const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
-              if (bSum > 0) {
-                effectiveMarks = bSum;
-              }
-            }
-          }
-        }
-        const fbSummary = String(
-          (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
-        ).toLowerCase();
-        if (
-          effectiveStatus !== 'failed' &&
-          (effectiveMarks === 0 || row.marks === 0) &&
-          (
-            fbSummary.includes('private or restricted') ||
-            fbSummary.includes('permission denied') ||
-            fbSummary.includes('access denied') ||
-            fbSummary.includes('anyone with the link') ||
-            fbSummary.includes('returned an html web page instead of') ||
-            fbSummary.includes('could not read username') ||
-            fbSummary.includes('authentication failed') ||
-            fbSummary.includes('no sql content was found') ||
-            fbSummary.includes('evaluation failed')
-          )
-        ) {
-          effectiveStatus = 'failed';
-          pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
-        }
-        return {
-          ...row,
-          status: effectiveStatus,
-          marks: effectiveMarks,
-          submission_link: await presignS3Url(row.submission_link),
-          submission_file_url: await presignS3Url(row.submission_file_url),
-        };
-      }),
+      resultsRes.rows.map((row) => reconcileEvaluationRow(row, presignS3Url)),
     );
 
     res.json({
@@ -4325,4 +4306,6 @@ exports.stopEvaluation = async (req, res) => {
     if (client) client.release();
   }
 };
+
+exports.reconcileEvaluationRow = reconcileEvaluationRow;
 
