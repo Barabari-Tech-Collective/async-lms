@@ -25,7 +25,8 @@ const {
 const pool = require('./config/pg');
 const { normalizeMeetUserId } = require('./utils/meetIdentity');
 const {
-  syncRecordings, selectConferenceRecord, listOverlappingConferenceRecords, getMeetingCode,
+  syncRecordings, nextRecordingCheckDelay, selectConferenceRecord,
+  listOverlappingConferenceRecords, getMeetingCode,
 } = require('./services/meetArtifacts.service');
 const { recordingFailureCode } = require('./services/recordingDiagnostics');
 const { reconcileDueRecordingAccess } = require('./services/recordingAccess.service');
@@ -121,11 +122,15 @@ async function processMeetJob(job) {
       (claimedJob.operation === 'sync_calendar_event' && error.retryable) ||
       isTransientInfrastructureError(error);
     if (claimedJob.operation === 'sync_recordings') {
-      const delays = [3, 5, 10, 10];
-      const delay = delays[claimedJob.attempt_count - 1];
-      if (retryable && delay) {
-        await markMeetJobRetrying(claimedJob, error, delay * 60 * 1000);
-        return;
+      if (retryable) {
+        const { rows: [item] } = await pool.query(
+          'SELECT actual_end_at FROM classes WHERE id = $1', [claimedJob.class_id],
+        );
+        const delay = nextRecordingCheckDelay(item?.actual_end_at);
+        if (delay !== null) {
+          await markMeetJobRetrying(claimedJob, error, delay);
+          return;
+        }
       }
       await pool.query(
         `UPDATE classes SET recording_status = CASE
@@ -578,28 +583,8 @@ async function finalizeNoConferenceAttendance(classId) {
   await calculateAttendance(classId);
   await pool.query(
     `UPDATE classes
-        SET status = 'ended',
-            recording_status = CASE
-              WHEN recording_status = 'processing' THEN 'not_found'
-              ELSE recording_status
-            END,
-            recording_checked_at = CASE
-              WHEN recording_status = 'processing' THEN NOW()
-              ELSE recording_checked_at
-            END,
-            updated_at = NOW()
+        SET status = 'ended', updated_at = NOW()
       WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
-    [classId],
-  );
-  await pool.query(
-    `UPDATE meet_jobs
-        SET state = 'failed',
-            completed_at = NOW(),
-            error_summary = 'NO_RECORDING',
-            updated_at = NOW()
-      WHERE class_id = $1
-        AND operation = 'sync_recordings'
-        AND state IN ('pending', 'retrying')`,
     [classId],
   );
 }

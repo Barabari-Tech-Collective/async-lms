@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import { getClassRecordingStatus } from '@/services/classes';
 
+export const RECORDING_STATUS_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+
 export function useClassRecordingStatus(id: string, facilitator: boolean, enabled = true) {
   return useQuery({
     queryKey: ['class-recordings', facilitator, id],
@@ -8,7 +10,9 @@ export function useClassRecordingStatus(id: string, facilitator: boolean, enable
     enabled,
     refetchInterval: (query) => {
       const data = query.state.data;
-      return data && data.classEnded && data.status === 'processing' ? 15000 : false;
+      return data?.classEnded && data.status === 'processing'
+        ? RECORDING_STATUS_REFRESH_INTERVAL_MS
+        : false;
     },
   });
 }

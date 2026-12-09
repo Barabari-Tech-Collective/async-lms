@@ -22,12 +22,28 @@ require.cache[require.resolve('../services/googleDrive.service')] = {
 const { list, playback, refetch, stream } = require('../controllers/classRecording.controller');
 const { GoogleMeetService } = require('../services/googleMeet.service');
 const { recordingFailureCode } = require('../services/recordingDiagnostics');
-const { syncRecordings } = require('../services/meetArtifacts.service');
+const { nextRecordingCheckDelay, syncRecordings } = require('../services/meetArtifacts.service');
 const { reconcileDueRecordingAccess } = require('../services/recordingAccess.service');
 process.env.JWT_SECRET = 'local-recording-test-key';
 
 const classId = 'a43584be-c056-4c38-b746-b79af7e1442c';
 const recordingId = 'c43584be-c056-4c38-b746-b79af7e1442c';
+
+test('recording retries follow ten-minute slots through three hours after class ends', () => {
+  const minute = 60_000;
+  const end = new Date('2026-03-01T11:00:00Z');
+  const delayAt = (elapsedMinutes) => nextRecordingCheckDelay(end, end.getTime() + elapsedMinutes * minute);
+
+  assert.equal(delayAt(2), 8 * minute);
+  for (let slot = 10; slot <= 170; slot += 10) {
+    assert.equal(delayAt(slot), 10 * minute);
+  }
+  assert.equal(delayAt(23), 7 * minute);
+  assert.equal(delayAt(179), minute);
+  assert.equal(delayAt(180), null);
+  assert.equal(delayAt(181), null);
+  assert.equal(nextRecordingCheckDelay(null), null);
+});
 
 function enableDriveEmbed(t) {
   for (const [key, value] of Object.entries({
@@ -395,6 +411,15 @@ test('recording sync matches the conference and publishes clips as Drive generat
   await check();
   assert.deepEqual([...clips], [['first', true], ['second', true]]);
   assert.equal(markedAvailable, true);
+
+  clips.clear();
+  markedAvailable = false;
+  drive.getFile = async (service, fileId) => fileId === 'first-file'
+    ? { data: { trashed: true } }
+    : readVideo(service, fileId);
+  await assert.rejects(check(), (error) => recordingFailureCode(error) === 'DRIVE_NOT_PLAYABLE');
+  assert.deepEqual([...clips], [['second', true]]);
+  assert.equal(markedAvailable, false);
 });
 
 test('Meet recording configuration preserves space defaults and paginates clips', async () => {

@@ -27,7 +27,10 @@ import { RecordingStatusBadge } from '@/components/common/classes/ClassRecording
 import { ClassPagination } from '@/components/common/classes/ClassUi';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useClassRecordingStatus } from '@/hooks/useClassRecordingStatus';
+import {
+  RECORDING_STATUS_REFRESH_INTERVAL_MS,
+  useClassRecordingStatus,
+} from '@/hooks/useClassRecordingStatus';
 import { cn } from '@/lib/utils';
 import api from '@/services/api';
 import {
@@ -945,6 +948,9 @@ function RecordingDetails({
     ? data.clips.findIndex((clip) => clip.id === activeClip.id)
     : 0;
   const isAvailable = data.clips.length > 0 || data.status === 'available';
+  const showRefresh = !facilitator && (!isAvailable || data.status === 'processing');
+  const showRefetch = facilitator && data.canRefetch &&
+    (!isAvailable || data.status === 'processing' || Boolean(data.diagnostic));
 
   const recordingActions = (
     <>
@@ -956,29 +962,27 @@ function RecordingDetails({
           Last checked {formatClassDateTime(data.lastCheckedAt)}
         </p>
       )}
-      {!isAvailable && (
-        <div className='flex flex-wrap gap-2.5'>
-          <Button
-            type='button'
-            variant='outline'
-            className={secondary}
-            disabled={status.isFetching || refetch.isPending}
-            onClick={() => void status.refetch()}
-          >
-            <RefreshCw className={cn('h-4 w-4', status.isFetching && 'animate-spin')} />
-            Refresh status
-          </Button>
-          {facilitator && data.canRefetch && (
-            <Button
-              type='button'
-              className={primary}
-              disabled={refetch.isPending || status.isFetching}
-              onClick={() => refetch.mutate()}
-            >
-              {refetch.isPending ? 'Requesting…' : 'Refetch recordings'}
-            </Button>
-          )}
-        </div>
+      {showRefresh && (
+        <Button
+          type='button'
+          variant='outline'
+          className={secondary}
+          disabled={status.isFetching}
+          onClick={() => void status.refetch()}
+        >
+          <RefreshCw className={cn('h-4 w-4', status.isFetching && 'animate-spin')} />
+          Refresh status
+        </Button>
+      )}
+      {showRefetch && (
+        <Button
+          type='button'
+          className={primary}
+          disabled={refetch.isPending || status.isFetching}
+          onClick={() => refetch.mutate()}
+        >
+          {refetch.isPending ? 'Requesting…' : 'Refetch from Google'}
+        </Button>
       )}
       {refetch.isSuccess && (
         <p role='status' className='flex items-center gap-2 text-sm text-emerald-800'>
@@ -1072,7 +1076,7 @@ function RecordingDetails({
               </span>
             )}
           </div>
-          {facilitator && recordingActions}
+          {recordingActions}
         </section>
       </div>
     );
@@ -1113,7 +1117,9 @@ function RecordingDetails({
         )}
         {data.status === 'processing' && (
           <p className='text-sm text-slate-600'>
-            Google Meet may take several minutes to generate the video.
+            {facilitator
+              ? 'CodeGuru checks Google automatically for up to 3 hours after class ends.'
+              : 'The recording is being prepared. It will appear here when it’s ready.'}
           </p>
         )}
         {['not_enabled', 'not_found', 'failed'].includes(data.status) &&
@@ -1148,7 +1154,7 @@ export default function ClassRecordings({
     staleTime: 0,
     refetchInterval: (query) =>
       query.state.data?.data.some((item) => item.recordingStatus === 'processing')
-        ? 15000
+        ? RECORDING_STATUS_REFRESH_INTERVAL_MS
         : false,
   });
 

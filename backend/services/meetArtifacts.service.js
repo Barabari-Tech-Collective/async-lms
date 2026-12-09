@@ -2,6 +2,18 @@ const pool = require('../config/pg');
 const { getFile } = require('./googleDrive.service');
 const { GoogleMeetError } = require('./googleMeet.service');
 
+const RECORDING_CHECK_INTERVAL_MS = 10 * 60 * 1000;
+const RECORDING_CHECK_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+function nextRecordingCheckDelay(actualEndAt, now = Date.now()) {
+  if (!actualEndAt) return null;
+  const elapsed = now - new Date(actualEndAt).getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= RECORDING_CHECK_WINDOW_MS) return null;
+  const nextSlot = (Math.floor(elapsed / RECORDING_CHECK_INTERVAL_MS) + 1) *
+    RECORDING_CHECK_INTERVAL_MS;
+  return nextSlot - elapsed;
+}
+
 async function syncRecordings(meetJob, service) {
   const id = meetJob.class_id;
   const { rows: [item] } = await pool.query('SELECT * FROM classes WHERE id = $1', [id]);
@@ -33,13 +45,22 @@ async function syncRecordings(meetJob, service) {
     throw error;
   }
   let pending = false;
+  let fileError;
   for (const recording of recordings) {
     const file = recording.driveDestination?.file;
     const ready = recording.state === 'FILE_GENERATED' && Boolean(file);
-    const metadata = ready ? (await getFile(service, file)).data : null;
-    if (metadata && (metadata.trashed || metadata.capabilities?.canDownload !== true ||
-      !metadata.mimeType?.startsWith('video/'))) {
-      throw new GoogleMeetError('The Drive recording cannot be played');
+    let metadata = null;
+    if (ready) {
+      try {
+        metadata = (await getFile(service, file)).data;
+        if (metadata.trashed || metadata.capabilities?.canDownload !== true ||
+          !metadata.mimeType?.startsWith('video/')) {
+          throw new GoogleMeetError('The Drive recording cannot be played');
+        }
+      } catch (error) {
+        if (!fileError || error.retryable) fileError = error;
+        continue;
+      }
     }
     await pool.query(
       `INSERT INTO class_recordings (class_id, conference_record_name, meet_recording_name,
@@ -54,7 +75,9 @@ async function syncRecordings(meetJob, service) {
     );
     pending ||= !ready;
   }
+  if (fileError?.retryable) throw fileError;
   if (pending) throw new GoogleMeetError('Meet is still generating clips', { retryable: true });
+  if (fileError) throw fileError;
   await pool.query("UPDATE classes SET recording_status = 'available' WHERE id = $1", [id]);
 }
 
@@ -105,4 +128,7 @@ function listOverlappingConferenceRecords(records, classRow) {
   return overlappingConferences(records, classRow).map(({ record }) => record);
 }
 
-module.exports = { syncRecordings, selectConferenceRecord, listOverlappingConferenceRecords, getMeetingCode };
+module.exports = {
+  syncRecordings, nextRecordingCheckDelay, selectConferenceRecord,
+  listOverlappingConferenceRecords, getMeetingCode,
+};
