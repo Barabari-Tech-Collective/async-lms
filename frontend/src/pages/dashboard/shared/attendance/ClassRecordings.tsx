@@ -42,13 +42,15 @@ import {
 import { formatClassDateTime, formatScheduleRange } from '@/utils/classSchedule';
 
 const card =
-  'rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs sm:p-6';
+  'rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xs sm:p-6';
 const primary =
   'rounded-xl bg-[#333d7c] font-semibold text-white hover:bg-[#1e2653] shadow-xs';
 const secondary =
   'rounded-xl border-slate-200 bg-white text-[#1e2653] hover:bg-slate-50';
 const playerFrame =
-  'flex aspect-video w-full items-center justify-center overflow-hidden rounded-2xl bg-black shadow-lg lg:aspect-auto lg:h-[85vh]';
+  'relative flex aspect-video w-full min-w-0 items-center justify-center overflow-hidden rounded-xl bg-black shadow-lg sm:rounded-2xl lg:aspect-auto lg:h-[85vh]';
+const statusFrame =
+  'relative flex min-h-[220px] w-full min-w-0 items-center justify-center overflow-hidden rounded-xl bg-slate-950 shadow-lg sm:min-h-0 sm:aspect-video sm:rounded-2xl lg:aspect-auto lg:h-[85vh]';
 
 const speedOptions = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
 
@@ -417,7 +419,7 @@ function RecordingPlayer({
     return (
       <div
         role='status'
-        className={cn(playerFrame, 'flex-col gap-3 bg-slate-950 text-slate-300')}
+        className={cn(statusFrame, 'flex-col gap-3 px-4 py-6 text-slate-300')}
       >
         <Loader2 className='h-8 w-8 animate-spin text-yellow-400' />
         <p className='text-sm font-medium'>Loading video player…</p>
@@ -430,8 +432,8 @@ function RecordingPlayer({
       <div
         role='alert'
         className={cn(
-          playerFrame,
-          'flex-col gap-3 border border-rose-200 bg-slate-950 px-6 text-center text-white',
+          statusFrame,
+          'flex-col gap-3 border border-rose-200 px-4 py-6 text-center text-white sm:px-6',
         )}
       >
         <AlertCircle className='h-8 w-8 text-rose-400' />
@@ -455,20 +457,27 @@ function RecordingPlayer({
     const access = playback.data;
     if (access.state === 'ready') {
       return (
-        <div className='space-y-3'>
-          <div className={playerFrame}>
+        <div className='w-full min-w-0 space-y-2.5 sm:space-y-3'>
+          <div className='relative h-[360px] w-full min-w-0 max-h-[75dvh] overflow-hidden rounded-xl bg-black shadow-lg sm:h-auto sm:aspect-video sm:max-h-[80dvh] sm:rounded-2xl lg:aspect-auto lg:h-[85vh] lg:max-h-none'>
             <iframe
               src={access.embedUrl}
               title={`${title} recording`}
-              className='h-full w-full border-0'
+              className='absolute inset-0 block h-full w-full border-0'
+              allow='autoplay; fullscreen; picture-in-picture'
               allowFullScreen
               referrerPolicy='no-referrer'
             />
           </div>
-          <div className='flex flex-wrap items-center gap-3 text-sm text-slate-600'>
-            <span>Use the Google account you linked in Settings.</span>
-            <a className='font-semibold text-[#333d7c] underline' href={access.openUrl}
-              target='_blank' rel='noopener noreferrer'>
+          <div className='flex flex-col gap-2 text-xs text-slate-600 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:text-sm'>
+            <span className='min-w-0'>
+              Use the Google account you linked in Settings.
+            </span>
+            <a
+              className='inline-flex w-fit shrink-0 items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-semibold text-[#333d7c] shadow-2xs hover:bg-slate-50 sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none sm:underline sm:underline-offset-2'
+              href={access.openUrl}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
               Open in Google Drive
             </a>
           </div>
@@ -476,22 +485,38 @@ function RecordingPlayer({
       );
     }
     return (
-      <div className={cn(playerFrame, 'flex-col gap-3 px-6 text-center text-white')} role='status'>
+      <div
+        className={cn(
+          statusFrame,
+          'flex-col gap-3 bg-black px-4 py-6 text-center text-sm text-white sm:px-6 sm:text-base',
+        )}
+        role='status'
+      >
         {access.state === 'identity_required' ? (
           <>
-            <p>Verify your Google account to watch this recording.</p>
-            <Link className='font-semibold underline'
-              to={facilitator ? '/dashboard/facilitator/settings' : '/dashboard/student/settings'}>
+            <p className='max-w-md'>
+              Verify your Google account to watch this recording.
+            </p>
+            <Link
+              className='font-semibold underline underline-offset-2'
+              to={facilitator ? '/dashboard/facilitator/settings' : '/dashboard/student/settings'}
+            >
               Connect Google account
             </Link>
           </>
         ) : (
           <>
-            <p>{access.state === 'preparing_access'
-              ? 'Preparing access…'
-              : 'Google Drive access is temporarily unavailable. We’ll try again.'}</p>
-            <Button type='button' className={primary} disabled={playback.isFetching}
-              onClick={() => void playback.refetch()}>
+            <p className='max-w-md'>
+              {access.state === 'preparing_access'
+                ? 'Preparing access…'
+                : 'Google Drive access is temporarily unavailable. We’ll try again.'}
+            </p>
+            <Button
+              type='button'
+              className={primary}
+              disabled={playback.isFetching}
+              onClick={() => void playback.refetch()}
+            >
               Check access
             </Button>
           </>
@@ -506,8 +531,8 @@ function RecordingPlayer({
       <div
         role='status'
         className={cn(
-          playerFrame,
-          'flex-col gap-3 bg-slate-950 px-6 text-center text-white',
+          statusFrame,
+          'flex-col gap-3 px-4 py-6 text-center text-white sm:px-6',
         )}
       >
         <AlertCircle className='h-8 w-8 text-amber-400' />
@@ -539,8 +564,8 @@ function RecordingPlayer({
       ref={containerRef}
       className={cn(
         playerFrame,
-        'relative select-none',
-        isFullscreen && '!h-screen !w-screen !rounded-none',
+        'max-h-[80dvh] select-none lg:max-h-none',
+        isFullscreen && '!h-screen !max-h-none !w-screen !rounded-none',
       )}
       onMouseMove={wakeControls}
       onMouseLeave={() => {
@@ -647,14 +672,16 @@ function RecordingPlayer({
         <div
           aria-live='polite'
           className={cn(
-            'pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-black/75 px-4 py-3 text-white shadow-lg backdrop-blur-sm',
-            seekFlash.side === 'left' ? 'left-[18%]' : 'right-[18%]',
+            'pointer-events-none absolute top-1/2 z-20 flex -translate-y-1/2 flex-col items-center gap-1 rounded-full bg-black/75 px-3 py-2 text-white shadow-lg backdrop-blur-sm sm:px-4 sm:py-3',
+            seekFlash.side === 'left'
+              ? 'left-[12%] sm:left-[18%]'
+              : 'right-[12%] sm:right-[18%]',
           )}
         >
           {seekFlash.side === 'left' ? (
-            <RotateCcw className='h-6 w-6' />
+            <RotateCcw className='h-5 w-5 sm:h-6 sm:w-6' />
           ) : (
-            <RotateCw className='h-6 w-6' />
+            <RotateCw className='h-5 w-5 sm:h-6 sm:w-6' />
           )}
           <span className='text-xs font-bold'>
             {seekFlash.side === 'left' ? '-' : '+'}
@@ -666,8 +693,8 @@ function RecordingPlayer({
       {/* Center Buffering / Paused Indicator */}
       {isBuffering ? (
         <div className='pointer-events-none absolute inset-0 z-20 flex items-center justify-center'>
-          <div className='rounded-full bg-black/60 p-3 text-white backdrop-blur-xs'>
-            <Loader2 className='h-7 w-7 animate-spin text-yellow-400' />
+          <div className='rounded-full bg-black/60 p-2.5 text-white backdrop-blur-xs sm:p-3'>
+            <Loader2 className='h-6 w-6 animate-spin text-yellow-400 sm:h-7 sm:w-7' />
           </div>
         </div>
       ) : (
@@ -679,9 +706,9 @@ function RecordingPlayer({
               event.stopPropagation();
               togglePlay();
             }}
-            className='absolute top-1/2 left-1/2 z-20 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/70 text-white shadow-xl backdrop-blur-xs transition-transform hover:scale-105 hover:bg-black/85'
+            className='absolute top-1/2 left-1/2 z-20 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/70 text-white shadow-xl backdrop-blur-xs transition-transform hover:scale-105 hover:bg-black/85 sm:h-16 sm:w-16'
           >
-            <Play className='ml-1 h-7 w-7 fill-current' />
+            <Play className='ml-0.5 h-5 w-5 fill-current sm:ml-1 sm:h-7 sm:w-7' />
           </button>
         )
       )}
@@ -691,12 +718,12 @@ function RecordingPlayer({
         onClick={(event) => event.stopPropagation()}
         onPointerDown={(event) => event.stopPropagation()}
         className={cn(
-          'absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-3 pt-8 pb-2.5 text-white transition-opacity duration-200 sm:px-4',
+          'absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/90 via-black/60 to-transparent px-2.5 pt-6 pb-2 text-white transition-opacity duration-200 sm:px-4 sm:pt-8 sm:pb-2.5',
           showControls ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
       >
         {/* Scrubber Track */}
-        <div className='group/scrub relative mb-2 flex h-4 cursor-pointer items-center'>
+        <div className='group/scrub relative mb-1.5 flex h-5 cursor-pointer items-center sm:mb-2 sm:h-4'>
           <div className='relative h-1 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover/scrub:h-1.5'>
             <div
               className='absolute inset-y-0 left-0 bg-white/40'
@@ -728,18 +755,18 @@ function RecordingPlayer({
         </div>
 
         {/* Control Buttons Row */}
-        <div className='flex items-center justify-between gap-2'>
-          <div className='flex items-center gap-1.5 sm:gap-2.5'>
+        <div className='flex items-center justify-between gap-1 sm:gap-2'>
+          <div className='flex min-w-0 items-center gap-0.5 sm:gap-2.5'>
             <button
               type='button'
               aria-label={isPlaying ? 'Pause' : 'Play'}
               onClick={togglePlay}
-              className='flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15'
+              className='flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9'
             >
               {isPlaying ? (
-                <Pause className='h-5 w-5 fill-current' />
+                <Pause className='h-4 w-4 fill-current sm:h-5 sm:w-5' />
               ) : (
-                <Play className='h-5 w-5 fill-current' />
+                <Play className='h-4 w-4 fill-current sm:h-5 sm:w-5' />
               )}
             </button>
 
@@ -748,7 +775,7 @@ function RecordingPlayer({
               aria-label='Rewind 10 seconds'
               title='Back 10s (J / Left Arrow)'
               onClick={() => seekBy(-10)}
-              className='hidden h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:flex'
+              className='hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:flex'
             >
               <RotateCcw className='h-4 w-4' />
             </button>
@@ -758,22 +785,22 @@ function RecordingPlayer({
               aria-label='Forward 10 seconds'
               title='Forward 10s (L / Right Arrow)'
               onClick={() => seekBy(10)}
-              className='hidden h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:flex'
+              className='hidden h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:flex'
             >
               <RotateCw className='h-4 w-4' />
             </button>
 
-            <div className='flex items-center gap-1.5'>
+            <div className='flex shrink-0 items-center gap-1.5'>
               <button
                 type='button'
                 aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
                 onClick={toggleMute}
-                className='flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15'
+                className='flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9'
               >
                 {muted || volume === 0 ? (
-                  <VolumeX className='h-5 w-5' />
+                  <VolumeX className='h-4 w-4 sm:h-5 sm:w-5' />
                 ) : (
-                  <Volume2 className='h-5 w-5' />
+                  <Volume2 className='h-4 w-4 sm:h-5 sm:w-5' />
                 )}
               </button>
               <input
@@ -797,21 +824,21 @@ function RecordingPlayer({
               />
             </div>
 
-            <span className='ml-1 text-xs font-medium tabular-nums text-white/90 sm:text-sm'>
+            <span className='ml-0.5 truncate whitespace-nowrap text-[11px] font-medium tabular-nums text-white/90 sm:ml-1 sm:text-sm'>
               {formatMediaTime(currentTime)} / {formatMediaTime(duration)}
             </span>
           </div>
 
-          <div className='flex items-center gap-1.5'>
+          <div className='flex shrink-0 items-center gap-0.5 sm:gap-1.5'>
             {/* Settings Menu (Playback Speed) */}
             <div ref={settingsRef} className='relative'>
               {settingsOpen && (
                 <div
                   role='menu'
                   aria-label='Playback settings'
-                  className='absolute right-0 bottom-11 w-48 rounded-xl border border-white/15 bg-slate-900/95 p-1.5 text-white shadow-2xl backdrop-blur-md'
+                  className='absolute right-0 bottom-10 max-h-28 w-40 overflow-y-auto rounded-xl border border-white/15 bg-slate-900/95 p-1 text-white shadow-2xl backdrop-blur-md sm:bottom-11 sm:max-h-none sm:w-48 sm:overflow-visible sm:p-1.5'
                 >
-                  <div className='border-b border-white/10 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400'>
+                  <div className='border-b border-white/10 px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 sm:px-2.5 sm:py-1.5 sm:text-[11px]'>
                     Playback speed
                   </div>
                   <div className='mt-1 space-y-0.5'>
@@ -825,7 +852,7 @@ function RecordingPlayer({
                           aria-checked={active}
                           onClick={() => applySpeed(option)}
                           className={cn(
-                            'flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs font-medium transition-colors',
+                            'flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-[11px] font-medium transition-colors sm:px-2.5 sm:py-1.5 sm:text-xs',
                             active
                               ? 'bg-white/15 text-yellow-400 font-semibold'
                               : 'text-slate-200 hover:bg-white/10',
@@ -851,7 +878,7 @@ function RecordingPlayer({
                   setSettingsOpen((prev) => !prev);
                   wakeControls();
                 }}
-                className='flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors hover:bg-white/15'
+                className='flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold transition-colors hover:bg-white/15 sm:h-9 sm:gap-1.5 sm:px-2.5'
               >
                 <Settings
                   className={cn(
@@ -870,12 +897,12 @@ function RecordingPlayer({
               aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
               title='Fullscreen (F)'
               onClick={toggleFullscreen}
-              className='flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-white/15'
+              className='flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-white/15 sm:h-9 sm:w-9'
             >
               {isFullscreen ? (
-                <Minimize className='h-5 w-5' />
+                <Minimize className='h-4 w-4 sm:h-5 sm:w-5' />
               ) : (
-                <Maximize className='h-5 w-5' />
+                <Maximize className='h-4 w-4 sm:h-5 sm:w-5' />
               )}
             </button>
           </div>
@@ -909,7 +936,7 @@ function RecordingDetails({
   if (status.isPending) {
     return (
       <div className='space-y-4' role='status' aria-label='Loading recording'>
-        <Skeleton className='aspect-video w-full rounded-2xl lg:aspect-auto lg:h-[85vh]' />
+        <Skeleton className='aspect-video w-full rounded-xl sm:rounded-2xl lg:aspect-auto lg:h-[85vh]' />
         <Skeleton className='h-32 w-full rounded-2xl' />
       </div>
     );
@@ -1050,9 +1077,9 @@ function RecordingDetails({
           </div>
 
           <div className='flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 sm:text-sm'>
-            <span className='inline-flex items-center gap-1.5 rounded-full bg-[#333d7c]/10 px-3 py-1 text-xs font-semibold text-[#333d7c]'>
-              <BookOpen className='h-3.5 w-3.5' />
-              {data.subjectTitle}
+            <span className='inline-flex max-w-full items-center gap-1.5 rounded-full bg-[#333d7c]/10 px-3 py-1 text-xs font-semibold text-[#333d7c]'>
+              <BookOpen className='h-3.5 w-3.5 shrink-0' />
+              <span className='break-words'>{data.subjectTitle}</span>
             </span>
             <span className='inline-flex items-center gap-1.5'>
               <Calendar className='h-4 w-4 text-slate-400 shrink-0' />
@@ -1162,8 +1189,8 @@ export default function ClassRecordings({
     return (
       <section
         className={cn(
-          'w-full min-w-0 space-y-5',
-          !facilitator && 'p-4 sm:p-6 md:p-8',
+          'w-full min-w-0 space-y-4 sm:space-y-5',
+          !facilitator && 'mx-auto max-w-7xl px-2.5 py-3.5 sm:p-6 md:p-8',
         )}
       >
         <div>
@@ -1191,8 +1218,8 @@ export default function ClassRecordings({
   return (
     <section
       className={cn(
-        'space-y-6',
-        !facilitator && 'mx-auto max-w-7xl p-4 sm:p-6 md:p-8',
+        'w-full min-w-0 space-y-6',
+        !facilitator && 'mx-auto max-w-7xl p-3.5 sm:p-6 md:p-8',
       )}
     >
       <header>

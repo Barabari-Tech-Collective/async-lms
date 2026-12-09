@@ -186,8 +186,8 @@ const StudentDashboardLayout = () => {
           meetIdentityLoaded={meetIdentityLoaded}
         />
 
-        <main className='flex-1 overflow-y-auto custom-scrollbar'>
-          <div>
+        <main className='flex-1 overflow-y-auto custom-scrollbar min-w-0'>
+          <div className='min-w-0'>
             <Outlet />
           </div>
         </main>

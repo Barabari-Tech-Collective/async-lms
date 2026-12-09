@@ -1442,12 +1442,14 @@ function StudentAttendanceDialog({
         if (!open) close();
       }}
     >
-      <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-2xl'>
-        <DialogHeader>
-          <DialogTitle className='text-xl font-bold text-[#1e2653]'>
+      <DialogContent className='max-h-[90dvh] overflow-y-auto p-4 sm:max-w-2xl sm:p-6'>
+        <DialogHeader className='pr-8 text-left'>
+          <DialogTitle className='break-words text-lg font-bold text-[#1e2653] sm:text-xl'>
             {student.full_name}
           </DialogTitle>
-          <DialogDescription>{student.email}</DialogDescription>
+          <DialogDescription className='break-words text-left'>
+            {student.email}
+          </DialogDescription>
         </DialogHeader>
 
         {report.isPending && (
@@ -1477,7 +1479,7 @@ function StudentAttendanceDialog({
         )}
 
         {details && (
-          <div className='space-y-4'>
+          <div className='min-w-0 space-y-4'>
             <AttendanceSummaryCards
               items={[
                 {

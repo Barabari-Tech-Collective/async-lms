@@ -25,7 +25,7 @@ export function ClassPagination({
 }) {
   if (page === 1 && total <= 1) return null;
   return (
-    <div className='flex items-center justify-between pt-2 text-sm'>
+    <div className='flex flex-wrap items-center justify-between gap-2 pt-2 text-sm'>
       <p className='text-xs sm:text-sm text-slate-500 font-medium'>
         Page {page} of {Math.max(page, total)}
       </p>
@@ -63,18 +63,18 @@ export function AttendanceSummaryCards({
   items: { label: string; value: string; capitalize?: boolean }[];
 }) {
   return (
-    <dl className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
+    <dl className='grid min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3'>
       {items.map((item) => (
         <div
           key={item.label}
-          className='rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5'
+          className='min-w-0 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 sm:p-3.5'
         >
           <dt className='text-[11px] font-semibold uppercase tracking-wider text-slate-500'>
             {item.label}
           </dt>
           <dd
             className={cn(
-              'mt-1 text-base font-bold text-[#1e2653]',
+              'mt-1 break-words text-base font-bold text-[#1e2653]',
               item.capitalize && 'capitalize',
             )}
           >
@@ -111,37 +111,73 @@ export function AttendanceSessionsTable({
   }
 
   return (
-    <div className='overflow-hidden rounded-xl border border-slate-200'>
-      <Table>
-        <TableHeader className='bg-slate-50'>
-          <TableRow>
-            <TableHead>Session</TableHead>
-            <TableHead>Joined</TableHead>
-            <TableHead>Left</TableHead>
-            <TableHead>Duration</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {sessions.map((session) => (
-            <TableRow key={session.sessionIndex}>
-              <TableCell className='font-medium'>
-                {session.sessionIndex}
-              </TableCell>
-              <TableCell>
-                {formatClassDateTime(session.joinedAt, { includeSeconds: true })}
-              </TableCell>
-              <TableCell>
-                {formatClassDateTime(session.leftAt, { includeSeconds: true })}
-              </TableCell>
-              <TableCell>
+    <>
+      <div className='space-y-2.5 sm:hidden'>
+        {sessions.map((session) => (
+          <div
+            key={session.sessionIndex}
+            className='rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-2xs'
+          >
+            <div className='flex items-center justify-between gap-2 border-b border-slate-100 pb-2'>
+              <span className='font-semibold text-[#1e2653]'>
+                Session {session.sessionIndex}
+              </span>
+              <span className='rounded-full bg-slate-100 px-2.5 py-0.5 font-semibold text-slate-700'>
                 {formatDuration
                   ? formatDuration(session.durationMinutes)
                   : formatDurationMinutes(session.durationMinutes)}
-              </TableCell>
+              </span>
+            </div>
+            <dl className='mt-2 space-y-1 text-slate-600'>
+              <div className='flex items-start justify-between gap-3'>
+                <dt className='shrink-0 font-medium text-slate-500'>Joined</dt>
+                <dd className='text-right break-words text-slate-800'>
+                  {formatClassDateTime(session.joinedAt, { includeSeconds: true })}
+                </dd>
+              </div>
+              <div className='flex items-start justify-between gap-3'>
+                <dt className='shrink-0 font-medium text-slate-500'>Left</dt>
+                <dd className='text-right break-words text-slate-800'>
+                  {formatClassDateTime(session.leftAt, { includeSeconds: true })}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        ))}
+      </div>
+
+      <div className='hidden min-w-0 overflow-hidden rounded-xl border border-slate-200 sm:block'>
+        <Table>
+          <TableHeader className='bg-slate-50'>
+            <TableRow>
+              <TableHead>Session</TableHead>
+              <TableHead>Joined</TableHead>
+              <TableHead>Left</TableHead>
+              <TableHead>Duration</TableHead>
             </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
+          </TableHeader>
+          <TableBody>
+            {sessions.map((session) => (
+              <TableRow key={session.sessionIndex}>
+                <TableCell className='font-medium'>
+                  {session.sessionIndex}
+                </TableCell>
+                <TableCell>
+                  {formatClassDateTime(session.joinedAt, { includeSeconds: true })}
+                </TableCell>
+                <TableCell>
+                  {formatClassDateTime(session.leftAt, { includeSeconds: true })}
+                </TableCell>
+                <TableCell>
+                  {formatDuration
+                    ? formatDuration(session.durationMinutes)
+                    : formatDurationMinutes(session.durationMinutes)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </>
   );
 }

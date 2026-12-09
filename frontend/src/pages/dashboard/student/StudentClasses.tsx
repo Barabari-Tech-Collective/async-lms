@@ -139,17 +139,17 @@ function PersonalAttendance({
         if (!open) close();
       }}
     >
-      <DialogContent className='max-h-[90dvh] overflow-y-auto sm:max-w-2xl'>
-        <DialogHeader>
-          <DialogTitle className='text-xl font-bold text-[#1e2653]'>
+      <DialogContent className='max-h-[90dvh] overflow-y-auto p-4 sm:max-w-2xl sm:p-6'>
+        <DialogHeader className='pr-8 text-left'>
+          <DialogTitle className='break-words text-lg font-bold text-[#1e2653] sm:text-xl'>
             {item.title}
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className='break-words text-left'>
             My attendance · {item.subjectTitle}
           </DialogDescription>
         </DialogHeader>
 
-        <dl className='rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-sm'>
+        <dl className='min-w-0 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3 text-sm sm:p-3.5'>
           <dt className='text-[11px] font-semibold uppercase tracking-wider text-slate-500'>
             Recording
           </dt>
@@ -194,7 +194,7 @@ function PersonalAttendance({
         )}
 
         {details && (
-          <div className='space-y-4'>
+          <div className='min-w-0 space-y-4'>
             <AttendanceSummaryCards
               items={[
                 {
@@ -558,7 +558,7 @@ export default function StudentClasses() {
                     {canReview ? (
                       <Button
                         size='sm'
-                        className={primaryActionButton}
+                        className={cn(primaryActionButton, 'w-full sm:w-auto')}
                         onClick={() => setSelected(item)}
                       >
                         View my attendance
@@ -566,7 +566,7 @@ export default function StudentClasses() {
                     ) : !['failed', 'cancelled'].includes(item.status) ? (
                       <Button
                         size='sm'
-                        className={primaryActionButton}
+                        className={cn(primaryActionButton, 'w-full sm:w-auto')}
                         disabled={
                           classes.isError || !item.canJoin || join.isPending
                         }
