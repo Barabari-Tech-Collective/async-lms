@@ -1,5 +1,10 @@
 const pool = require('../config/pg');
-const { listPermissions, createReaderPermission, deletePermission } = require('./googleDrive.service');
+const {
+  listPermissions, createReaderPermission, deletePermission,
+  restrictRecordingDownloads, verifyRecordingDriveScope,
+} = require('./googleDrive.service');
+const { recordingStudents } = require('./recordingEligibility');
+const { GoogleMeetError, isRetryableError } = require('./googleMeet.service');
 
 const BATCH_SIZE = 10;
 
@@ -17,12 +22,11 @@ function driveEmbedEnabled(classId) {
 // Use the same current assignments and verified identities for sharing and playback.
 const recordingViewers = `
   SELECT u.id, 'student' AS role, u.token_version, lower(i.google_email) AS google_email
-    FROM class_students s
+    FROM (${recordingStudents()}) s
     JOIN users u ON u.id = s.student_id AND u.deleted_at IS NULL
     JOIN roles role ON role.id = u.role_id AND role.role_key = 'STUDENT'
     LEFT JOIN student_google_identities i ON i.student_id = u.id
       AND i.status = 'verified' AND i.verified_at IS NOT NULL AND i.meet_user_id IS NOT NULL
-   WHERE s.class_id = c.id AND s.roster_status = 'eligible'
   UNION ALL
   SELECT u.id, 'facilitator' AS role, u.token_version, lower(i.google_email) AS google_email
     FROM users u
@@ -85,6 +89,7 @@ function logFailure(recording, action, error) {
 
 async function reconcileRecording(recording, meet, enabled) {
   let remaining = BATCH_SIZE;
+  let retry = false;
   const desired = enabled ? await eligibleEmails(recording) : new Set();
   const { rows: grants } = await pool.query(
     'SELECT *, retry_at > NOW() AS waiting FROM class_recording_permissions WHERE recording_id = $1',
@@ -93,8 +98,11 @@ async function reconcileRecording(recording, meet, enabled) {
   const obsolete = grants.filter((grant) =>
     grant.drive_file_id !== recording.drive_file_id || !desired.has(grant.google_email));
   for (const grant of obsolete) {
-    if (remaining === 0) return true;
-    if (grant.app_managed && grant.waiting) continue;
+    if (remaining === 0) return 10;
+    if (grant.app_managed && grant.waiting) {
+      retry = true;
+      continue;
+    }
     if (enabled && grant.drive_file_id === recording.drive_file_id &&
         (await eligibleEmails(recording, grant.google_email)).size) continue;
     remaining -= 1;
@@ -105,6 +113,7 @@ async function reconcileRecording(recording, meet, enabled) {
         [recording.id, grant.drive_file_id, grant.google_email],
       );
     } catch (error) {
+      retry = true;
       logFailure(recording, 'revoke', error);
       await pool.query(
         `UPDATE class_recording_permissions SET retry_at = NOW() + INTERVAL '1 minute'
@@ -113,16 +122,35 @@ async function reconcileRecording(recording, meet, enabled) {
       );
     }
   }
-  if (!desired.size) return false;
+  if (!desired.size) return retry ? 60 : null;
 
   const permissions = await listPermissions(meet, recording.drive_file_id);
-  if (permissions.some(({ type, role, emailAddress }) =>
-    type !== 'user' || (role !== 'owner' && !desired.has(emailAddress?.toLowerCase())))) {
-    const error = new Error('Recording has unexpected Drive sharing');
-    error.code = 'UNEXPECTED_DRIVE_SHARING';
-    throw error;
+  const extraPermissions = permissions.filter(({ type, role, emailAddress }) =>
+    type !== 'user' || (role !== 'owner' && !desired.has(emailAddress?.toLowerCase())));
+  const meetingEmails = new Set();
+  if (extraPermissions.some(({ type }) => type === 'user')) {
+    // Calendar sync stores the organizer email when available. Meet setup uses
+    // the assigned facilitator's LMS email to add the co-host to the space.
+    const { rows: [identities] } = await pool.query(
+      `SELECT c.google_calendar_id AS organizer_email, u.email AS cohost_email
+         FROM classes c
+         LEFT JOIN users u ON u.id = c.facilitator_id AND u.deleted_at IS NULL
+        WHERE c.id = $1`,
+      [recording.class_id],
+    );
+    for (const email of [identities?.organizer_email, identities?.cohost_email]) {
+      if (email?.includes('@')) meetingEmails.add(email.trim().toLowerCase());
+    }
   }
-  const byEmail = new Map(permissions.map((permission) => [permission.emailAddress?.toLowerCase(), permission]));
+  if (extraPermissions.some(({ type, emailAddress }) =>
+    type !== 'user' || !meetingEmails.has(emailAddress?.toLowerCase()))) {
+    console.warn('[recording-access] recording has externally managed sharing', {
+      recordingId: recording.id,
+    });
+  }
+  const byEmail = new Map(permissions.filter(({ type }) => type === 'user')
+    .map((permission) => [permission.emailAddress?.toLowerCase(), permission]));
+  await restrictRecordingDownloads(meet, recording.drive_file_id);
   const known = new Map(grants.filter((grant) => grant.drive_file_id === recording.drive_file_id)
     .map((grant) => [grant.google_email, grant]));
 
@@ -144,8 +172,11 @@ async function reconcileRecording(recording, meet, enabled) {
     const previous = known.get(email);
     const existing = byEmail.get(email);
     if (existing?.id && previous?.permission_id === existing.id && previous.status === 'granted') continue;
-    if (previous?.status === 'failed' && previous.waiting && !existing) continue;
-    if (remaining === 0) return true;
+    if (previous?.status === 'failed' && previous.waiting && !existing) {
+      retry = true;
+      continue;
+    }
+    if (remaining === 0) return 10;
     remaining -= 1;
     if (!(await eligibleEmails(recording, email)).size) continue;
     if (existing?.id) {
@@ -162,50 +193,76 @@ async function reconcileRecording(recording, meet, enabled) {
       if (!permission?.id) throw new Error('Drive did not return a permission ID');
     } catch (error) {
       logFailure(recording, 'grant', error);
-      await saveGrant(recording, email, null, false, 'failed');
+      if (error.retryable || isRetryableError(error)) retry = true;
+      else await saveGrant(recording, email, null, false, 'failed');
       continue;
     }
     await saveGrant(recording, email, permission.id, true, 'granted');
   }
-  return false;
+  return retry ? 60 : null;
 }
 
 async function reconcileDueRecordingAccess(getMeetService) {
   const enabled = process.env.RECORDING_PLAYBACK_DELIVERY === 'drive_embed';
   // A durable lease allows multiple workers and recovers interrupted work. A
   // batch is bounded so Drive requests finish well within the lease.
-  const { rows: [recording] } = await pool.query(
+  const { rows } = await pool.query(
     `WITH due AS (
        SELECT r.id FROM class_recordings r
-        WHERE r.drive_access_check_at <= NOW()
+        WHERE (r.drive_access_lease_until IS NULL OR r.drive_access_lease_until <= NOW())
+          AND ((r.drive_access_check_at < 'infinity' AND r.drive_access_check_at <= NOW())
+            OR r.drive_access_lease_until <= NOW())
           AND (($1 AND (cardinality($2::text[]) = 0 OR r.class_id::text = ANY($2::text[]))
             AND r.available AND r.drive_file_id IS NOT NULL)
             OR EXISTS (SELECT 1 FROM class_recording_permissions p WHERE p.recording_id = r.id))
-        ORDER BY r.drive_access_check_at, r.id LIMIT 1 FOR UPDATE SKIP LOCKED
+        ORDER BY LEAST(r.drive_access_check_at, r.drive_access_lease_until), r.id
+        LIMIT 5 FOR UPDATE SKIP LOCKED
      )
-     UPDATE class_recordings r SET drive_access_check_at = NOW() + INTERVAL '15 minutes'
+     UPDATE class_recordings r SET drive_access_check_at = 'infinity',
+            drive_access_lease_until = NOW() + INTERVAL '15 minutes'
        FROM due WHERE r.id = due.id
-       RETURNING r.id, r.class_id, r.drive_file_id`,
+       RETURNING r.id, r.class_id, r.drive_file_id, r.drive_access_lease_until::text AS lease`,
     [enabled, driveEmbedClassIds()],
   );
-  if (!recording) return;
-  let delay = 300;
-  try {
-    if (await reconcileRecording(recording, getMeetService(), driveEmbedEnabled(recording.class_id))) delay = 10;
-  } catch (error) {
-    logFailure(recording, 'reconcile', error);
-    await pool.query(
-      'UPDATE class_recordings SET drive_access_file_id = NULL, drive_access_failed = TRUE WHERE id = $1',
-      [recording.id],
-    );
-    delay = 60;
-  } finally {
-    await pool.query(
-      `UPDATE class_recordings SET drive_access_check_at = NOW() + $2 * INTERVAL '1 second'
-        WHERE id = $1`,
-      [recording.id, delay],
-    );
-  }
+  const results = await Promise.allSettled(rows.map(async (recording) => {
+    let delay = 60;
+    try {
+      delay = await reconcileRecording(recording, getMeetService(), driveEmbedEnabled(recording.class_id));
+    } catch (error) {
+      logFailure(recording, 'reconcile', error);
+      if (error instanceof GoogleMeetError && !error.retryable && !isRetryableError(error)) {
+        await pool.query(
+          `UPDATE class_recordings SET drive_access_file_id = NULL, drive_access_failed = TRUE
+            WHERE id = $1 AND drive_file_id = $2 AND drive_access_lease_until = $3::timestamptz`,
+          [recording.id, recording.drive_file_id, recording.lease],
+        );
+        delay = null;
+      }
+    } finally {
+      await pool.query(
+        `UPDATE class_recordings SET drive_access_lease_until = NULL,
+            drive_access_check_at = LEAST(drive_access_check_at, NOW() + $2 * INTERVAL '1 second')
+          WHERE id = $1 AND drive_access_lease_until = $3::timestamptz`,
+        [recording.id, delay, recording.lease],
+      );
+    }
+  }));
+  const failure = results.find(({ status }) => status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
-module.exports = { driveEmbedEnabled, getRecordingAccess, reconcileDueRecordingAccess };
+async function initializeRecordingAccess(getMeetService) {
+  const enabled = process.env.RECORDING_PLAYBACK_DELIVERY === 'drive_embed';
+  if (enabled) await verifyRecordingDriveScope(getMeetService());
+  // Re-evaluate settled recordings once after startup in case the rollout changed.
+  await pool.query(
+    `UPDATE class_recordings r SET drive_access_check_at = NOW()
+      WHERE r.drive_access_check_at = 'infinity' AND r.drive_access_lease_until IS NULL
+        AND (($1 AND (cardinality($2::text[]) = 0 OR r.class_id::text = ANY($2::text[]))
+              AND r.available AND r.drive_file_id IS NOT NULL)
+          OR EXISTS (SELECT 1 FROM class_recording_permissions p WHERE p.recording_id = r.id))`,
+    [enabled, driveEmbedClassIds()],
+  );
+}
+
+module.exports = { driveEmbedEnabled, getRecordingAccess, reconcileDueRecordingAccess, initializeRecordingAccess };

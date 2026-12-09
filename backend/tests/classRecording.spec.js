@@ -17,13 +17,15 @@ require.cache[require.resolve('../services/googleDrive.service')] = {
     listPermissions: (...args) => drive.listPermissions(...args),
     createReaderPermission: (...args) => drive.createReaderPermission(...args),
     deletePermission: (...args) => drive.deletePermission(...args),
+    restrictRecordingDownloads: async () => {},
+    verifyRecordingDriveScope: (...args) => drive.verifyRecordingDriveScope(...args),
   },
 };
 const { list, playback, refetch, stream } = require('../controllers/classRecording.controller');
-const { GoogleMeetService } = require('../services/googleMeet.service');
+const { GoogleMeetError, GoogleMeetService } = require('../services/googleMeet.service');
 const { recordingFailureCode } = require('../services/recordingDiagnostics');
 const { nextRecordingCheckDelay, syncRecordings } = require('../services/meetArtifacts.service');
-const { reconcileDueRecordingAccess } = require('../services/recordingAccess.service');
+const { initializeRecordingAccess, reconcileDueRecordingAccess } = require('../services/recordingAccess.service');
 process.env.JWT_SECRET = 'local-recording-test-key';
 
 const classId = 'a43584be-c056-4c38-b746-b79af7e1442c';
@@ -114,6 +116,8 @@ test('Drive playback only issues URLs for eligible students and assigned facilit
   let row;
   pg.query = async (sql, bindings) => {
     assert.match(sql, /s\.roster_status = 'eligible'/);
+    assert.match(sql, /enrollment\.subject_id = c\.subject_id/);
+    assert.match(sql, /c\.target_batch/);
     assert.match(sql, /u\.id = c\.facilitator_id/);
     assert.match(sql, /viewer\.id = \$3 AND viewer\.role = \$4/);
     assert.match(sql, /i\.status = 'verified'/);
@@ -165,6 +169,7 @@ test('Drive reconciliation grants the roster and new facilitator, revokes the ol
     }
     if (sql.includes('SELECT DISTINCT')) {
       assert.match(sql, /s\.roster_status = 'eligible'/);
+      assert.match(sql, /enrollment\.subject_id = c\.subject_id/);
       assert.match(sql, /facilitator_google_identities/);
       assert.match(sql, /u\.id = c\.facilitator_id/);
       assert.doesNotMatch(sql, /\battendance\b/);
@@ -220,6 +225,36 @@ test('an existing facilitator permission is reused even when the Google email is
   assert.deepEqual(saves, [[email, 'existing', false, 'granted']]);
 });
 
+test('Drive reconciliation tolerates known organizer and co-host shares while granting student access', async (t) => {
+  enableDriveEmbed(t);
+  const student = 'student@example.test';
+  const saves = [];
+  pg.query = async (sql, params) => {
+    if (sql.includes('WITH due AS')) return { rows: [
+      { id: recordingId, class_id: classId, drive_file_id: 'private-file' },
+    ] };
+    if (sql.includes('SELECT DISTINCT')) return { rows: [{ email: student }] };
+    if (sql.includes('AS organizer_email')) {
+      assert.deepEqual(params, [classId]);
+      return { rows: [{ organizer_email: 'Organizer@example.test', cohost_email: 'cohost@example.test' }] };
+    }
+    assert.doesNotMatch(sql, /drive_access_failed = TRUE/);
+    if (sql.includes('INSERT INTO class_recording_permissions')) saves.push(params.slice(2));
+    return { rows: [] };
+  };
+  drive.listPermissions = async () => [
+    { id: 'organizer', type: 'user', role: 'writer', emailAddress: 'organizer@example.test' },
+    { id: 'cohost', type: 'user', role: 'reader', emailAddress: 'Cohost@example.test' },
+  ];
+  drive.createReaderPermission = async (_meet, fileId, email) => {
+    assert.equal(fileId, 'private-file');
+    assert.equal(email, student);
+    return { id: 'student-reader' };
+  };
+  await reconcileDueRecordingAccess(() => ({}));
+  assert.deepEqual(saves, [[student, 'student-reader', true, 'granted']]);
+});
+
 test('a class outside the Drive rollout keeps facilitator proxy playback', async (t) => {
   enableDriveEmbed(t);
   const params = { id: recordingId, recordingId };
@@ -232,7 +267,7 @@ test('a class outside the Drive rollout keeps facilitator proxy playback', async
   assert.match(res.body.data.path, /\/stream\?token=/);
 });
 
-test('Drive reconciliation withholds playback when Drive permits public access', async (t) => {
+test('Drive reconciliation logs external shares and still grants eligible students', async (t) => {
   enableDriveEmbed(t);
   let invalidated = false;
   pg.query = async (sql) => {
@@ -240,15 +275,63 @@ test('Drive reconciliation withholds playback when Drive permits public access',
       { id: recordingId, class_id: classId, drive_file_id: 'private-file' },
     ] };
     if (sql.includes('SELECT DISTINCT')) return { rows: [{ email: 'student@example.test' }] };
+    if (sql.includes('AS organizer_email')) return { rows: [{ organizer_email: 'primary' }] };
     if (sql.includes('drive_access_failed = TRUE')) invalidated = true;
     return { rows: [] };
   };
-  drive.listPermissions = async () => [{ id: 'public', type: 'anyone', role: 'reader' }];
-  const create = t.mock.fn();
+  const create = t.mock.fn(async () => ({ id: 'new-reader' }));
   drive.createReaderPermission = create;
+  const warn = t.mock.method(console, 'warn', () => {});
+  for (const permission of [
+    { id: 'public', type: 'anyone', role: 'reader' },
+    { id: 'domain', type: 'domain', role: 'reader' },
+    { id: 'unrelated', type: 'user', role: 'reader', emailAddress: 'unrelated@example.test' },
+  ]) {
+    invalidated = false;
+    drive.listPermissions = async () => [permission];
+    await reconcileDueRecordingAccess(() => ({}));
+    assert.equal(invalidated, false);
+  }
+  assert.equal(create.mock.callCount(), 3);
+  assert.equal(warn.mock.callCount(), 3);
+});
+
+test('a batch settles successful files, preserves access on a 429 and marks a permanent error failed', async (t) => {
+  enableDriveEmbed(t);
+  t.mock.method(console, 'error', () => {});
+  const files = ['ok', 'limited', 'denied'];
+  const updates = new Map();
+  const invalidated = [];
+  pg.query = async (sql, params) => {
+    if (sql.includes('WITH due AS')) {
+      assert.match(sql, /LIMIT 5 FOR UPDATE SKIP LOCKED/);
+      return { rows: files.map((file) => ({ id: file, class_id: classId, drive_file_id: file, lease: 'lease' })) };
+    }
+    if (sql.includes('SELECT DISTINCT')) return { rows: [{ email: 'student@example.test' }] };
+    if (sql.includes('drive_access_failed = TRUE')) invalidated.push(params[0]);
+    if (sql.includes('SET drive_access_lease_until = NULL')) updates.set(params[0], params[1]);
+    return { rows: [] };
+  };
+  drive.listPermissions = async (_meet, file) => {
+    if (file === 'limited') throw new GoogleMeetError('Rate limited', { status: 429, retryable: true });
+    if (file === 'denied') throw new GoogleMeetError('Denied', { status: 403 });
+    return [{ type: 'user', role: 'reader', emailAddress: 'student@example.test', id: 'reader' }];
+  };
   await reconcileDueRecordingAccess(() => ({}));
-  assert.equal(create.mock.callCount(), 0);
-  assert.equal(invalidated, true);
+  assert.deepEqual(invalidated, ['denied']);
+  assert.deepEqual(Object.fromEntries(updates), { ok: null, limited: 60, denied: null });
+});
+
+test('worker initialization checks organizer scope before scheduling Drive embed reconciliation', async (t) => {
+  enableDriveEmbed(t);
+  const query = t.mock.fn(async () => ({ rows: [] }));
+  pg.query = query;
+  drive.verifyRecordingDriveScope = async () => { throw new Error('Missing write scope'); };
+  await assert.rejects(initializeRecordingAccess(() => ({})), /Missing write scope/);
+  assert.equal(query.mock.callCount(), 0);
+  drive.verifyRecordingDriveScope = async () => {};
+  await initializeRecordingAccess(() => ({}));
+  assert.equal(query.mock.callCount(), 1);
 });
 
 test('playback requires class and clip access and rejects expiry or revoked access', async () => {
@@ -356,8 +439,9 @@ test('only facilitators see allowlisted diagnostics, and all playable clips are 
   assert.equal((await read('facilitator')).diagnostic.code, 'DRIVE_FILE_UNAVAILABLE');
 });
 
-test('recording sync matches the conference and publishes clips as Drive generates them', async () => {
+test('recording sync checks both runs of a restarted class and publishes clips as Drive generates them', async () => {
   const conference = 'conferenceRecords/matching';
+  const restarted = 'conferenceRecords/restarted';
   const row = {
     meet_uri: 'https://meet.google.com/abc-defg-hij',
     scheduled_start_at: '2026-03-01T10:00:00Z',
@@ -367,28 +451,38 @@ test('recording sync matches the conference and publishes clips as Drive generat
   let markedAvailable = false;
   pg.query = async (sql, bindings) => {
     if (sql.startsWith('SELECT * FROM classes')) return { rows: [row] };
-    if (sql.includes('RETURNING conference_record_name')) {
+    if (sql.includes('SET conference_record_name')) {
       assert.deepEqual(bindings, [classId, conference]);
       row.conference_record_name = bindings[1];
       return { rows: [row] };
     }
-    if (sql.includes('INSERT INTO class_recordings')) clips.set(bindings[2], bindings[9]);
+    if (sql.includes('INSERT INTO class_recordings')) {
+      assert.equal(bindings[0], classId);
+      assert.equal(bindings[1], bindings[2] === 'first' ? conference : restarted);
+      clips.set(bindings[2], bindings[9]);
+    }
     if (sql.includes("recording_status = 'available'")) markedAvailable = true;
     return { rows: [] };
   };
   const generated = { state: 'FILE_GENERATED', driveDestination: { file: 'first-file' } };
-  let recordings = [];
+  let firstRun = [];
+  let secondRun = [];
+  let restartVisible = false;
   const service = {
     listConferenceRecords: async ({ filter }) => {
       assert.equal(filter, 'space.meeting_code = "abc-defg-hij"');
       return [
         { name: 'conferenceRecords/earlier', startTime: '2026-03-01T08:00:00Z', endTime: '2026-03-01T09:00:00Z' },
-        { name: conference, startTime: row.scheduled_start_at, endTime: row.actual_end_at },
+        { name: conference, startTime: row.scheduled_start_at, endTime: '2026-03-01T10:25:00Z' },
+        ...(restartVisible
+          ? [{ name: restarted, startTime: '2026-03-01T10:30:00Z', endTime: row.actual_end_at }]
+          : []),
       ];
     },
     listRecordings: async (name) => {
-      assert.equal(name, conference);
-      return recordings;
+      if (name === conference) return firstRun;
+      assert.equal(name, restarted);
+      return secondRun;
     },
   };
   drive.getFile = async () => ({
@@ -396,11 +490,16 @@ test('recording sync matches the conference and publishes clips as Drive generat
   });
   const check = () => syncRecordings({ class_id: classId }, service);
   await assert.rejects(check(), { retryable: true, noRecording: true });
-  recordings = [{ name: 'first', ...generated }, { name: 'second', state: 'ENDED' }];
+  assert.equal(row.conference_record_name, conference);
+  restartVisible = true;
+  firstRun = [{ name: 'first', ...generated }];
+  await assert.rejects(check(), { retryable: true, message: 'Meet is still generating clips' });
+  assert.deepEqual([...clips], [['first', true]]);
+  secondRun = [{ name: 'second', state: 'ENDED' }];
   await assert.rejects(check(), { retryable: true, message: 'Meet is still generating clips' });
   assert.deepEqual([...clips], [['first', true], ['second', false]]);
   assert.equal(markedAvailable, false);
-  recordings[1] = { name: 'second', ...generated, driveDestination: { file: 'second-file' } };
+  secondRun = [{ name: 'second', ...generated, driveDestination: { file: 'second-file' } }];
   const readVideo = drive.getFile;
   drive.getFile = async (service, fileId) => fileId === 'second-file'
     ? { data: { trashed: true } }

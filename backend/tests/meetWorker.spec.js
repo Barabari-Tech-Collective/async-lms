@@ -207,7 +207,10 @@ test('parallel classes retry a missing primary but skip empty secondary Meet rec
       if (sql.includes('FOR UPDATE')) return { rowCount: 1, rows: [rows[id]] };
       if (sql.includes('FROM class_students')) return { rows: [{ student_id: 'student' }] };
       if (sql.includes('FROM meet_sessions')) return { rows: [...stored[id].values()] };
-      if (sql.includes('INSERT INTO attendance')) attendance[id] = [minutes[0], percentage[0], status[0]];
+      if (sql.includes('INSERT INTO attendance')) {
+        assert.match(sql, /ON CONFLICT \(class_id, student_id\)/);
+        attendance[id] = [minutes[0], percentage[0], status[0]];
+      }
       else assert.fail(`Unexpected attendance query: ${sql}`);
     },
     release() {},
@@ -228,10 +231,11 @@ test('parallel classes retry a missing primary but skip empty secondary Meet rec
   assert.equal(rows.a.status, 'processing');
   assert.equal(stored.a.size, 1);
   await syncMeetSessions({ class_id: 'a' }, service);
+  await syncMeetSessions({ class_id: 'a' }, service);
   assert.equal(stored.a.size, 2);
   assert.equal(rows.a.status, 'ended');
   assert.equal(rows.b.status, 'ended');
-  assert.deepEqual(attendance, { a: [60, 66.67, 'absent'], b: [15, 16.67, 'absent'] });
+  assert.deepEqual(attendance, { a: [60, 100, 'present'], b: [15, 25, 'absent'] });
   assert.equal(conferenceFilters.length, 4);
 });
 

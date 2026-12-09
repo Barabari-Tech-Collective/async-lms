@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  Info,
   MoreVertical,
   OctagonX,
   Pencil,
@@ -287,8 +286,7 @@ type ClassFormField =
   | 'date'
   | 'start'
   | 'end'
-  | 'threshold'
-  | 'grace';
+  | 'threshold';
 
 type ClassFieldErrors = Partial<Record<ClassFormField, string>>;
 
@@ -300,7 +298,6 @@ const backendFieldMap: Record<string, ClassFormField> = {
   scheduledStartAt: 'start',
   plannedEndAt: 'end',
   attendanceThresholdPercent: 'threshold',
-  gracePeriodMinutes: 'grace',
 };
 
 function FieldError({ id, message }: { id: string; message?: string }) {
@@ -318,7 +315,6 @@ function validateClassFormFields({
   start,
   end,
   threshold,
-  grace,
   requireFutureStart,
 }: {
   title: string;
@@ -326,7 +322,6 @@ function validateClassFormFields({
   start: string;
   end: string;
   threshold: string;
-  grace: string;
   requireFutureStart: boolean;
 }) {
   const errors: ClassFieldErrors = {};
@@ -402,20 +397,12 @@ function validateClassFormFields({
     errors.threshold = 'Enter a percentage between 0 and 100.';
   }
 
-  const graceNum = grace.trim() ? Number(grace) : Number.NaN;
-  if (!grace.trim()) {
-    errors.grace = 'Grace period is required.';
-  } else if (!Number.isInteger(graceNum) || graceNum < 1 || graceNum > 1440) {
-    errors.grace = 'Enter a whole number between 1 and 1440 minutes.';
-  }
-
   return {
     errors,
     trimmedTitle,
     startDate,
     endDate,
     thresholdNum,
-    graceNum,
   };
 }
 
@@ -453,16 +440,12 @@ function AutoRecordingToggle({
 function ClassAttendancePolicyFields({
   idPrefix,
   threshold,
-  grace,
   onThresholdChange,
-  onGraceChange,
   fieldErrors,
 }: {
   idPrefix: string;
   threshold: string;
-  grace: string;
   onThresholdChange: (next: string) => void;
-  onGraceChange: (next: string) => void;
   fieldErrors: ClassFieldErrors;
 }) {
   return (
@@ -498,6 +481,8 @@ function ClassAttendancePolicyFields({
         />
       </div>
 
+      {/* Temporarily disabled as per the updated attendance policy.
+          Grace period functionality will be revisited in a future iteration.
       <div className='grid gap-1.5 content-start'>
         <div className='flex items-center gap-1.5'>
           <label
@@ -555,7 +540,7 @@ function ClassAttendancePolicyFields({
           )}
         />
         <FieldError id={`${idPrefix}-grace-error`} message={fieldErrors.grace} />
-      </div>
+      </div> */}
     </div>
   );
 }
@@ -736,7 +721,6 @@ function CreateClassDialog({
   const [end, setEnd] = useState('');
   const [endManuallyEdited, setEndManuallyEdited] = useState(false);
   const [threshold, setThreshold] = useState('70');
-  const [grace, setGrace] = useState('30');
   const [autoRecordingEnabled, setAutoRecordingEnabled] = useState(true);
   const [fieldErrors, setFieldErrors] = useState<ClassFieldErrors>({});
   const [formError, setFormError] = useState('');
@@ -796,14 +780,12 @@ function CreateClassDialog({
       startDate,
       endDate,
       thresholdNum,
-      graceNum,
     } = validateClassFormFields({
       title,
       date,
       start,
       end,
       threshold,
-      grace,
       requireFutureStart: true,
     });
 
@@ -829,7 +811,6 @@ function CreateClassDialog({
       scheduledStartAt: startDate!.toISOString(),
       plannedEndAt: endDate!.toISOString(),
       attendanceThresholdPercent: thresholdNum,
-      gracePeriodMinutes: graceNum,
       autoRecordingEnabled,
     };
     const fingerprint = JSON.stringify(payload);
@@ -1046,14 +1027,9 @@ function CreateClassDialog({
             <ClassAttendancePolicyFields
               idPrefix='schedule'
               threshold={threshold}
-              grace={grace}
               onThresholdChange={(next) => {
                 setThreshold(next);
                 clearFieldError('threshold');
-              }}
-              onGraceChange={(next) => {
-                setGrace(next);
-                clearFieldError('grace');
               }}
               fieldErrors={fieldErrors}
             />
@@ -1126,7 +1102,6 @@ function EditClassDialog({
   const [threshold, setThreshold] = useState(
     String(item.attendanceThresholdPercent ?? 70),
   );
-  const [grace, setGrace] = useState(String(item.gracePeriodMinutes ?? 30));
   const [autoRecordingEnabled, setAutoRecordingEnabled] = useState(
     item.autoRecordingEnabled ?? true,
   );
@@ -1187,14 +1162,12 @@ function EditClassDialog({
       startDate,
       endDate,
       thresholdNum,
-      graceNum,
     } = validateClassFormFields({
       title,
       date,
       start,
       end,
       threshold,
-      grace,
       requireFutureStart: startChanged,
     });
 
@@ -1216,7 +1189,6 @@ function EditClassDialog({
       ...(startChanged ? { scheduledStartAt: startDate!.toISOString() } : {}),
       ...(date !== initialDate || end !== initialEnd ? { plannedEndAt: endDate!.toISOString() } : {}),
       attendanceThresholdPercent: thresholdNum,
-      gracePeriodMinutes: graceNum,
       autoRecordingEnabled,
       ...(audienceChanged && {
         subjectId: course,
@@ -1369,14 +1341,9 @@ function EditClassDialog({
             <ClassAttendancePolicyFields
               idPrefix='edit'
               threshold={threshold}
-              grace={grace}
               onThresholdChange={(next) => {
                 setThreshold(next);
                 clearFieldError('threshold');
-              }}
-              onGraceChange={(next) => {
-                setGrace(next);
-                clearFieldError('grace');
               }}
               fieldErrors={fieldErrors}
             />

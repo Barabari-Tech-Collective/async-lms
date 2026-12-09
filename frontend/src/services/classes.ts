@@ -117,7 +117,7 @@ export async function createScheduledClass(input: {
   scheduledStartAt: string;
   plannedEndAt: string;
   attendanceThresholdPercent: number;
-  gracePeriodMinutes: number;
+  gracePeriodMinutes?: number;
   autoRecordingEnabled: boolean;
   idempotencyKey: string;
 }) {

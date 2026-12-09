@@ -1,5 +1,14 @@
 const axios = require('axios');
 const { GoogleMeetError, isRetryableError } = require('./googleMeet.service');
+const DRIVE_WRITE_SCOPE = 'https://www.googleapis.com/auth/drive';
+
+async function verifyRecordingDriveScope(meet) {
+  const token = await meet.getAccessToken();
+  const { scopes } = await meet.oauthClient.getTokenInfo(token);
+  if (!scopes.includes(DRIVE_WRITE_SCOPE)) {
+    throw new Error('Drive embed requires the organizer OAuth grant to include ' + DRIVE_WRITE_SCOPE);
+  }
+}
 
 async function getFile(meet, fileId, { media = false, range, signal } = {}) {
   const token = await meet.getAccessToken();
@@ -39,13 +48,30 @@ async function permissionRequest(meet, fileId, method, { id, params, data } = {}
     });
     return response.data;
   } catch (error) {
-    const status = error.response?.status;
-    const reasons = error.response?.data?.error?.errors;
-    throw new GoogleMeetError('Google Drive permission request failed', {
-      status,
-      retryable: isRetryableError(error) || (Array.isArray(reasons) &&
-        reasons.some(({ reason }) => ['rateLimitExceeded', 'userRateLimitExceeded'].includes(reason))),
-    });
+    throw driveWriteError('Google Drive permission request failed', error);
+  }
+}
+
+function driveWriteError(message, error) {
+  const reasons = error.response?.data?.error?.errors;
+  return new GoogleMeetError(message, {
+    status: error.response?.status,
+    retryable: !error.response || isRetryableError(error) || (Array.isArray(reasons) &&
+      reasons.some(({ reason }) => ['rateLimitExceeded', 'userRateLimitExceeded'].includes(reason))),
+  });
+}
+
+async function restrictRecordingDownloads(meet, fileId) {
+  const token = await meet.getAccessToken();
+  try {
+    await axios.patch(
+      'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId),
+      { downloadRestrictions: { itemDownloadRestriction: { restrictedForReaders: true } } },
+      { params: { supportsAllDrives: true, fields: 'id' }, timeout: 10000,
+        headers: { Authorization: 'Bearer ' + token } },
+    );
+  } catch (error) {
+    throw driveWriteError('Google Drive could not restrict recording downloads', error);
   }
 }
 
@@ -79,4 +105,7 @@ async function deletePermission(meet, fileId, id) {
   }
 }
 
-module.exports = { getFile, listPermissions, createReaderPermission, deletePermission };
+module.exports = {
+  getFile, listPermissions, createReaderPermission, deletePermission,
+  restrictRecordingDownloads, verifyRecordingDriveScope,
+};

@@ -6,6 +6,7 @@ const { GoogleMeetService } = require('../services/googleMeet.service');
 const { getFile } = require('../services/googleDrive.service');
 const { recordingDiagnostic } = require('../services/recordingDiagnostics');
 const { driveEmbedEnabled, getRecordingAccess } = require('../services/recordingAccess.service');
+const { recordingStudents } = require('../services/recordingEligibility');
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PLAYBACK_LIFETIME_SECONDS = 15 * 60;
@@ -25,10 +26,7 @@ async function findClass(classId, user, db = pool, lock = false) {
        JOIN subjects subject ON subject.id = c.subject_id
       WHERE c.id = $1 AND c.status <> 'cancelled'
         AND (($3 = 'facilitator' AND c.facilitator_id = $2)
-          OR ($3 = 'student' AND EXISTS (
-            SELECT 1 FROM class_students s WHERE s.class_id = c.id
-              AND s.student_id = $2 AND s.roster_status = 'eligible'
-          )))
+          OR ($3 = 'student' AND EXISTS (${recordingStudents('$2')})))
         AND ($4::int IS NULL OR u.token_version = $4)
       ${lock ? 'FOR UPDATE OF c' : ''}`,
     [classId, user.id, user.role, user.token_version ?? null],

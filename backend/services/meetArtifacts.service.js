@@ -19,34 +19,39 @@ async function syncRecordings(meetJob, service) {
   const { rows: [item] } = await pool.query('SELECT * FROM classes WHERE id = $1', [id]);
   if (!item?.actual_end_at || item.status === 'cancelled') return;
   await pool.query('UPDATE classes SET recording_checked_at = NOW() WHERE id = $1', [id]);
-  let conference = item.conference_record_name;
-  if (!conference) {
-    const code = getMeetingCode(item.meet_uri);
-    if (!code || !/^[a-z-]+$/i.test(code)) throw new GoogleMeetError('Invalid Meet code');
-    const records = await service.listConferenceRecords({ filter: `space.meeting_code = "${code}"` });
-    const selected = selectConferenceRecord(records, item);
-    if (selected) {
-      const { rows: [saved] } = await pool.query(
-        `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2)
-           WHERE id = $1 RETURNING conference_record_name`, [id, selected.name],
-      );
-      conference = saved.conference_record_name;
+  const code = getMeetingCode(item.meet_uri);
+  if (!code || !/^[a-z-]+$/i.test(code)) throw new GoogleMeetError('Invalid Meet code');
+  const records = await service.listConferenceRecords({ filter: `space.meeting_code = "${code}"` });
+  const conferences = listOverlappingConferenceRecords(records, item);
+  if (!item.conference_record_name && conferences.length) {
+    const primary = selectConferenceRecord(conferences, item);
+    await pool.query(
+      `UPDATE classes SET conference_record_name = COALESCE(conference_record_name, $2)
+         WHERE id = $1`, [id, primary.name],
+    );
+  }
+
+  const recordings = [];
+  let pending = false;
+  let syncError;
+  for (const { name: conference } of conferences) {
+    try {
+      const clips = await service.listRecordings(conference);
+      pending ||= clips.length === 0;
+      for (const recording of clips) recordings.push({ conference, recording });
+    } catch (error) {
+      if (!syncError || error.retryable) syncError = error;
     }
   }
-  if (!conference) {
-    const error = new GoogleMeetError('No Meet recording found yet', { retryable: true });
-    error.noRecording = true;
-    throw error;
-  }
-  const recordings = await service.listRecordings(conference);
+
   if (!recordings.length) {
+    if (syncError) throw syncError;
     const error = new GoogleMeetError('No Meet recording found yet', { retryable: true });
     error.noRecording = true;
     throw error;
   }
-  let pending = false;
-  let fileError;
-  for (const recording of recordings) {
+
+  for (const { conference, recording } of recordings) {
     const file = recording.driveDestination?.file;
     const ready = recording.state === 'FILE_GENERATED' && Boolean(file);
     let metadata = null;
@@ -58,7 +63,7 @@ async function syncRecordings(meetJob, service) {
           throw new GoogleMeetError('The Drive recording cannot be played');
         }
       } catch (error) {
-        if (!fileError || error.retryable) fileError = error;
+        if (!syncError || error.retryable) syncError = error;
         continue;
       }
     }
@@ -68,16 +73,17 @@ async function syncRecordings(meetJob, service) {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
        ON CONFLICT (meet_recording_name) DO UPDATE SET google_state = EXCLUDED.google_state,
          drive_file_id = EXCLUDED.drive_file_id, mime_type = EXCLUDED.mime_type,
-         size_bytes = EXCLUDED.size_bytes, ended_at = EXCLUDED.ended_at, available = EXCLUDED.available
+         size_bytes = EXCLUDED.size_bytes, ended_at = EXCLUDED.ended_at, available = EXCLUDED.available,
+         drive_access_check_at = NOW()
        WHERE class_recordings.class_id = EXCLUDED.class_id`,
       [id, conference, recording.name, recording.state, file, metadata?.mimeType,
         metadata?.size, recording.startTime, recording.endTime, ready],
     );
     pending ||= !ready;
   }
-  if (fileError?.retryable) throw fileError;
+  if (syncError?.retryable) throw syncError;
   if (pending) throw new GoogleMeetError('Meet is still generating clips', { retryable: true });
-  if (fileError) throw fileError;
+  if (syncError) throw syncError;
   await pool.query("UPDATE classes SET recording_status = 'available' WHERE id = $1", [id]);
 }
 

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const { Client } = require('pg');
 const { getOverview, getTrends } = require('../services/attendanceDashboard.service');
+const { snapshotRecordingAudience, queueRecordingAccessChanges } = require('../config/recordingAccessSchema');
 
 const uuid = (number) => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const admin = { id: uuid(1), role: 'admin' };
@@ -176,11 +177,25 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     const users = {
       admin, facilitator, student: { id: uuid(31), role: 'student' },
       otherStudent: { id: uuid(32), role: 'student' },
+      newStudent: { id: uuid(34), role: 'student' },
       otherFacilitator: { id: uuid(3), role: 'facilitator' },
     };
+    const driveGrants = new Map();
     const testModules = {
       '../config/pg': db,
       '../services/meetQueue.service': {},
+      '../services/googleDrive.service': {
+        getFile: async () => {},
+        verifyRecordingDriveScope: async () => {},
+        listPermissions: async () => [...driveGrants.values()],
+        restrictRecordingDownloads: async () => {},
+        createReaderPermission: async (_meet, _file, emailAddress) => {
+          const grant = { id: 'reader-' + emailAddress, type: 'user', role: 'reader', emailAddress };
+          driveGrants.set(grant.id, grant);
+          return grant;
+        },
+        deletePermission: async (_meet, _file, id) => driveGrants.delete(id),
+      },
       '../middlewares/verfiyToken': (req, res, next) => {
         req.user = users[req.get('x-test-role')];
         if (!req.user) return res.status(401).json({ message: 'Authentication required' });
@@ -233,10 +248,21 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
       ALTER TABLE users ADD COLUMN token_version int DEFAULT 0;
       INSERT INTO users (id) VALUES ('${facilitator.id}'), ('${uuid(3)}');
       ALTER TABLE classes ADD COLUMN meet_space_name text, ADD COLUMN recording_checked_at timestamptz,
-        ADD COLUMN recording_status text, ADD COLUMN recording_auto_enabled bool DEFAULT true;
-      CREATE TEMP TABLE student_google_identities (student_id uuid, status text);
+        ADD COLUMN recording_status text, ADD COLUMN recording_auto_enabled bool DEFAULT true,
+        ADD COLUMN target_batch text, ADD COLUMN target_all_colleges bool NOT NULL DEFAULT false;
+      CREATE TEMP TABLE student_google_identities (
+        student_id uuid, status text, google_email text, verified_at timestamptz, meet_user_id text
+      );
+      CREATE TEMP TABLE facilitator_google_identities (facilitator_id uuid, google_email text);
       CREATE TEMP TABLE class_recordings (
-        id uuid, class_id uuid, available bool, started_at timestamptz, ended_at timestamptz
+        id uuid, class_id uuid, available bool, started_at timestamptz, ended_at timestamptz,
+        drive_file_id text, drive_access_file_id text, drive_access_failed bool DEFAULT false,
+        drive_access_check_at timestamptz DEFAULT 'infinity', drive_access_lease_until timestamptz
+      );
+      CREATE TEMP TABLE class_recording_permissions (
+        recording_id uuid, drive_file_id text, google_email text, status text,
+        permission_id text, app_managed bool, retry_at timestamptz,
+        PRIMARY KEY (recording_id, drive_file_id, google_email)
       );
       CREATE TEMP TABLE meet_jobs (idempotency_key text, state text, error_summary text);
       UPDATE classes SET facilitator_id = '${facilitator.id}', status = 'ended',
@@ -250,9 +276,12 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
         END
         WHERE id IN ('${uuid(41)}', '${uuid(42)}', '${uuid(43)}', '${uuid(44)}', '${uuid(45)}');
       INSERT INTO class_students (class_id, student_id) VALUES ('${uuid(45)}', '${uuid(31)}');
-      INSERT INTO class_recordings (id, class_id, available) VALUES ('${uuid(80)}', '${uuid(42)}', true);
+      INSERT INTO class_recordings (id, class_id, available, drive_file_id)
+        VALUES ('${uuid(80)}', '${uuid(42)}', true, 'test-file');
       INSERT INTO meet_jobs VALUES ('class:${uuid(41)}:sync-recordings', 'failed', 'GOOGLE_AUTHORIZATION');
     `);
+    await db.query(snapshotRecordingAudience.replaceAll('snapshot_recording_colleges()', 'pg_temp.snapshot_recording_colleges()'));
+    await db.query(queueRecordingAccessChanges.replaceAll('queue_recording_access_change()', 'pg_temp.queue_recording_access_change()'));
     const asFacilitator = await request('/?recordings=true&limit=1&page=2', 'facilitator');
     assert.equal(asFacilitator.status, 200);
     const facilitatorPage = await asFacilitator.json();
@@ -270,6 +299,74 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     assert.equal((await studentDetails.json()).data.diagnostic, undefined);
     assert.equal((await request(`/${uuid(41)}/recordings`, 'otherStudent')).status, 404);
     assert.equal((await request(`/${uuid(41)}/recordings`, 'otherFacilitator')).status, 404);
+
+    const pastClass = uuid(42);
+    const details = `/${pastClass}/recordings`;
+    const clipId = uuid(80);
+    const rollout = process.env.RECORDING_PLAYBACK_DELIVERY;
+    process.env.RECORDING_PLAYBACK_DELIVERY = 'drive_embed';
+    routeTest.after(() => {
+      if (rollout === undefined) delete process.env.RECORDING_PLAYBACK_DELIVERY;
+      else process.env.RECORDING_PLAYBACK_DELIVERY = rollout;
+    });
+    const originalClasses = (await (await request('/student', 'newStudent')).json()).data.map(({ id }) => id);
+    await db.query(
+      `UPDATE classes SET target_college_id = $1, target_batch = '2026' WHERE id = $2`,
+      [collegeA, pastClass],
+    );
+    assert.equal((await request(details, 'newStudent')).status, 404);
+    assert.equal((await request(details, 'otherStudent')).status, 404);
+    const { getRecordingAccess, reconcileDueRecordingAccess } = require('../services/recordingAccess.service');
+    await reconcileDueRecordingAccess(() => ({}));
+    await db.query('INSERT INTO user_subjects VALUES ($1, $2)', [users.newStudent.id, web]);
+    assert.equal((await db.query('SELECT drive_access_check_at <= NOW() AS due FROM class_recordings')).rows[0].due, true);
+    const pastRecordings = await request('/student?recordings=true', 'newStudent');
+    assert.equal(pastRecordings.status, 200);
+    assert.deepEqual((await pastRecordings.json()).data.map(({ id }) => id), [uuid(44), pastClass]);
+    assert.equal((await request(details, 'newStudent')).status, 200);
+    const regularClasses = await request('/student', 'newStudent');
+    assert.equal(regularClasses.status, 200);
+    assert.deepEqual((await regularClasses.json()).data.map(({ id }) => id), originalClasses);
+
+    assert.equal((await getRecordingAccess(clipId, pastClass, users.newStudent)).google_email, null);
+    await db.query(
+      `INSERT INTO student_google_identities VALUES ($1, 'verified', 'new@example.test', NOW(), 'meet-user')`,
+      [users.newStudent.id],
+    );
+    assert.equal((await getRecordingAccess(clipId, pastClass, users.newStudent)).permission_status, null);
+    await reconcileDueRecordingAccess(() => ({}));
+    assert.equal((await getRecordingAccess(clipId, pastClass, users.newStudent)).permission_status, 'granted');
+    assert.equal(driveGrants.size, 1);
+    assert.equal((await db.query('SELECT drive_access_check_at FROM class_recordings')).rows[0].drive_access_check_at, Infinity);
+    assert.equal(await getRecordingAccess(clipId, pastClass, users.otherStudent), undefined);
+
+    await db.query(
+      `UPDATE student_profiles SET expected_graduation_year = '2027' WHERE user_id = $1`,
+      [users.newStudent.id],
+    );
+    assert.equal((await request(details, 'newStudent')).status, 404);
+    await db.query(
+      `UPDATE classes SET target_college_id = NULL, target_all_colleges = true, target_batch = 'all',
+          recording_college_ids = ARRAY[$2::uuid] WHERE id = $1`,
+      [pastClass, collegeA],
+    );
+    assert.equal((await request(details, 'newStudent')).status, 200);
+    assert.equal((await request(details, 'otherStudent')).status, 404);
+    await db.query(
+      'UPDATE facilitator_colleges SET is_deleted = true WHERE facilitator_id = $1 AND college_id = $2',
+      [facilitator.id, collegeA],
+    );
+    assert.equal((await request(details, 'newStudent')).status, 200);
+    await db.query(
+      'UPDATE facilitator_colleges SET is_deleted = false WHERE facilitator_id = $1 AND college_id = $2',
+      [facilitator.id, collegeA],
+    );
+    await reconcileDueRecordingAccess(() => ({}));
+    await db.query('DELETE FROM user_subjects WHERE user_id = $1 AND subject_id = $2', [users.newStudent.id, web]);
+    assert.equal((await request(details, 'newStudent')).status, 404);
+    assert.equal(await getRecordingAccess(clipId, pastClass, users.newStudent), undefined);
+    await reconcileDueRecordingAccess(() => ({}));
+    assert.equal(driveGrants.size, 0);
   });
 
   await db.query('DELETE FROM facilitator_colleges');

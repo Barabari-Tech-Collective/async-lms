@@ -3,6 +3,7 @@ if (dns.setDefaultResultOrder) {
   dns.setDefaultResultOrder('ipv4first');
 }
 const { Client, Pool } = require('pg');
+const { snapshotRecordingAudience, queueRecordingAccessChanges } = require('./recordingAccessSchema');
 const MIGRATION_ADVISORY_LOCK_KEY = 738491;
 
 let dbHost = (process.env.PGHOST || '').trim();
@@ -315,10 +316,23 @@ pool.on('error', (err, client) => {
       ADD COLUMN IF NOT EXISTS expected_graduation_year TEXT
     `);
 
-    // Ensure it's casted to TEXT if it was previously created as INTEGER
+    // Convert legacy columns once. Later startups may have a recording-access
+    // trigger that depends on this column, so skip ALTER TYPE when already TEXT.
     await client.query(`
-      ALTER TABLE student_profiles 
-      ALTER COLUMN expected_graduation_year TYPE TEXT USING expected_graduation_year::TEXT
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1 FROM pg_attribute
+          WHERE attrelid = 'student_profiles'::regclass
+            AND attname = 'expected_graduation_year'
+            AND NOT attisdropped
+            AND atttypid <> 'text'::regtype
+        ) THEN
+          ALTER TABLE student_profiles
+            ALTER COLUMN expected_graduation_year TYPE TEXT USING expected_graduation_year::TEXT;
+        END IF;
+      END;
+      $$;
     `);
 
     await client.query(`
@@ -827,8 +841,8 @@ pool.on('error', (err, client) => {
           attendance_threshold_percent  NUMERIC(5, 2) NOT NULL DEFAULT 70
                                         CHECK (attendance_threshold_percent >= 0
                                                AND attendance_threshold_percent <= 100),
-          grace_period_minutes          INTEGER NOT NULL DEFAULT 30
-                                        CHECK (grace_period_minutes >= 1),
+          grace_period_minutes          INTEGER NOT NULL DEFAULT 0
+                                        CHECK (grace_period_minutes >= 0),
           status                        TEXT NOT NULL DEFAULT 'creating'
                                         CHECK (status IN (
                                           'creating', 'scheduled', 'active', 'ending',
@@ -857,17 +871,14 @@ pool.on('error', (err, client) => {
 
       await client.query(`
         ALTER TABLE classes
-          ADD COLUMN IF NOT EXISTS grace_period_minutes INTEGER NOT NULL DEFAULT 30;
+          ADD COLUMN IF NOT EXISTS grace_period_minutes INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE classes
-          ALTER COLUMN grace_period_minutes SET DEFAULT 30;
-        UPDATE classes
-           SET grace_period_minutes = 30
-         WHERE grace_period_minutes < 1;
+          ALTER COLUMN grace_period_minutes SET DEFAULT 0;
         ALTER TABLE classes
           DROP CONSTRAINT IF EXISTS classes_grace_period_minutes_check;
         ALTER TABLE classes
           ADD CONSTRAINT classes_grace_period_minutes_check
-          CHECK (grace_period_minutes >= 1);
+          CHECK (grace_period_minutes >= 0);
         ALTER TABLE classes
           DROP COLUMN IF EXISTS policy_version;
         UPDATE classes
@@ -1098,10 +1109,15 @@ pool.on('error', (err, client) => {
         );
         CREATE INDEX IF NOT EXISTS idx_class_recordings_class ON class_recordings(class_id);
         ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+        ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_lease_until TIMESTAMPTZ;
         ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_file_id TEXT;
         ALTER TABLE class_recordings ADD COLUMN IF NOT EXISTS drive_access_failed BOOLEAN NOT NULL DEFAULT FALSE;
         CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_access_due
           ON class_recordings(drive_access_check_at, id) WHERE available;
+        CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_access_pending
+          ON class_recordings(drive_access_check_at) WHERE drive_access_check_at < 'infinity';
+        CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_access_leased
+          ON class_recordings(drive_access_lease_until) WHERE drive_access_lease_until IS NOT NULL;
         CREATE INDEX IF NOT EXISTS idx_class_recordings_drive_file ON class_recordings(drive_file_id);
         CREATE TABLE IF NOT EXISTS class_recording_permissions (
           recording_id UUID NOT NULL REFERENCES class_recordings(id) ON DELETE RESTRICT,
@@ -1113,7 +1129,10 @@ pool.on('error', (err, client) => {
           retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
           PRIMARY KEY (recording_id, drive_file_id, google_email)
         );
+
       `);
+      await client.query(snapshotRecordingAudience);
+      await client.query(queueRecordingAccessChanges);
 
       await client.query('COMMIT');
       console.log('[Migration] Google Meet attendance schema ready.');

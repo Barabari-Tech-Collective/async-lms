@@ -3,6 +3,7 @@ const pool = require('../config/pg');
 const attendanceDashboard = require('../services/attendanceDashboard.service');
 const { enqueueMeetJob } = require('../services/meetQueue.service');
 const { createMeetJob } = require('../services/meetJob.service');
+const { recordingStudents } = require('../services/recordingEligibility');
 const {
   createClass,
   listClassAudience,
@@ -258,19 +259,22 @@ exports.listStudentClasses = async (req, res) => {
   if (req.user?.role !== 'student') return res.status(403).json({ message: 'Student access required' });
   try {
     const { page, limit, offset } = getPagination(req, 20);
-    const upcoming = req.query.status === 'upcoming' && req.query.recordings !== 'true';
+    const recordings = req.query.recordings === 'true';
+    const upcoming = req.query.status === 'upcoming' && !recordings;
     const result = await pool.query(
       `SELECT c.*, s.name AS subject_title, u.full_name AS facilitator_name,
               sgi.status AS identity_status,
               COUNT(*) OVER ()::int AS total_count
          FROM classes c
-         JOIN class_students cs ON cs.class_id = c.id AND cs.roster_status = 'eligible'
+         ${recordings
+           ? 'JOIN users student ON student.id = $1 AND student.deleted_at IS NULL'
+           : `JOIN class_students cs ON cs.class_id = c.id AND cs.student_id = $1
+                                      AND cs.roster_status = 'eligible'`}
          JOIN subjects s ON s.id = c.subject_id
          JOIN users u ON u.id = c.facilitator_id
          LEFT JOIN student_google_identities sgi
-           ON sgi.student_id = cs.student_id AND sgi.status <> 'revoked'
-        WHERE cs.student_id = $1
-          ${req.query.recordings === 'true' ? recordingsFilter : ''}
+           ON sgi.student_id = $1 AND sgi.status <> 'revoked'
+        WHERE ${recordings ? `EXISTS (${recordingStudents('$1')}) ${recordingsFilter}` : 'TRUE'}
           ${upcoming ? upcomingClassesFilter : ''}
         ORDER BY ${upcoming ? upcomingClassesOrder : recentClassesOrder}
         LIMIT $2 OFFSET $3`,

@@ -15,34 +15,26 @@ function nextAttendanceCheckDelay(actualEndAt, now = Date.now()) {
 }
 
 function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
-  const windowStart = new Date(classRow.scheduled_start_at).getTime();
-  const plannedEnd = new Date(classRow.planned_end_at).getTime();
-  const graceEnd = plannedEnd + Number(classRow.grace_period_minutes || 0) * 60000;
-  const actualEnd = new Date(classRow.actual_end_at).getTime();
-  const windowEnd = Math.min(actualEnd, graceEnd);
-  const durationMs = windowEnd - windowStart;
-  if (!(plannedEnd > windowStart) || !(durationMs > 0)) {
-    if (sessionRows.length === 0) {
-      return rosterRows.map((student) => ({
-        studentId: student.student_id,
-        attendedMinutes: 0,
-        attendancePercentage: 0,
-        attendanceStatus: 0 >= Number(classRow.attendance_threshold_percent)
-          ? 'present'
-          : 'absent',
-      }));
-    }
+  const windowStart = new Date(classRow.scheduled_start_at ?? NaN).getTime();
+  const plannedEnd = new Date(classRow.planned_end_at ?? NaN).getTime();
+  const actualEnd = classRow.actual_end_at == null
+    ? null
+    : new Date(classRow.actual_end_at).getTime();
+  if (!Number.isFinite(windowStart) || !Number.isFinite(plannedEnd) ||
+      plannedEnd <= windowStart || (actualEnd !== null && !Number.isFinite(actualEnd))) {
     throw new Error(`Class ${classRow.id || 'unknown'} has an invalid attendance window`);
   }
+  const windowEnd = Math.min(plannedEnd, actualEnd ?? plannedEnd);
+  const durationMs = windowEnd - windowStart;
 
   const grouped = new Map();
   for (const session of sessionRows) {
-    const start = Math.max(new Date(session.joined_at).getTime(), windowStart);
+    const start = Math.max(new Date(session.joined_at ?? NaN).getTime(), windowStart);
     const end = Math.min(
-      new Date(session.left_at || classRow.actual_end_at).getTime(),
+      session.left_at == null ? (actualEnd ?? NaN) : new Date(session.left_at).getTime(),
       windowEnd,
     );
-    if (end <= start) continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
     const intervals = grouped.get(session.matched_student_id) || [];
     intervals.push([start, end]);
     grouped.set(session.matched_student_id, intervals);
@@ -65,7 +57,9 @@ function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
     if (current) totalMs += current[1] - current[0];
 
     const minutes = Number((totalMs / 60000).toFixed(2));
-    const percentage = Number(Math.min((totalMs / durationMs) * 100, 100).toFixed(2));
+    const percentage = durationMs > 0
+      ? Number(Math.min((totalMs / durationMs) * 100, 100).toFixed(2))
+      : 0;
     return {
       studentId: student.student_id,
       attendedMinutes: minutes,

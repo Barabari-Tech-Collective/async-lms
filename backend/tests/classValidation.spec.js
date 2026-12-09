@@ -112,8 +112,10 @@ test('class validators reject empty title, invalid schedule, past start, and bla
       () => service.validateGracePeriod(''),
       (err) => err.status === 400 && err.field === 'gracePeriodMinutes',
     );
+    assert.equal(service.validateGracePeriod(), 0);
+    assert.equal(service.validateGracePeriod(0), 0);
     assert.throws(
-      () => service.validateGracePeriod(0),
+      () => service.validateGracePeriod(-1),
       (err) => err.status === 400 && err.field === 'gracePeriodMinutes',
     );
   } finally {
@@ -213,6 +215,7 @@ test('createClass freezes the server-selected roster and denies an unassigned co
     collegeAllowed = true;
     const result = await create();
     assert.equal(result.rosterCount, 1);
+    assert.equal(statements.find(({ sql }) => sql.includes('INSERT INTO classes')).params[6], 0);
     assert.deepEqual(statements.find(({ sql }) => sql.includes('SELECT DISTINCT id FROM')).params, [
       VALID_SUBJECT, false, VALID_FACILITATOR, VALID_COLLEGE, '2027',
     ]);
@@ -394,6 +397,7 @@ test('editing the audience replaces the roster and revokes removed students’ j
     assert.deepEqual(revoke.params, [id, roster]);
     assert.deepEqual(queries.find(({ sql }) => sql.includes('INSERT INTO class_students')).params, [id, course, roster]);
     assert.deepEqual(queries.find(({ sql }) => sql.includes('INSERT INTO attendance')).params, [id, roster]);
+    assert.equal(queries.find(({ sql }) => sql.includes('UPDATE classes')).params[5], 30);
     assert.deepEqual(queries.find(({ sql }) => sql.includes('UPDATE classes')).params.slice(8), [
       course, true, VALID_COLLEGE, '2028', false,
     ]);

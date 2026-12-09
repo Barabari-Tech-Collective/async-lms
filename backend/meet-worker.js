@@ -31,7 +31,7 @@ const {
   listOverlappingConferenceRecords, getMeetingCode,
 } = require('./services/meetArtifacts.service');
 const { recordingFailureCode } = require('./services/recordingDiagnostics');
-const { reconcileDueRecordingAccess } = require('./services/recordingAccess.service');
+const { initializeRecordingAccess, reconcileDueRecordingAccess } = require('./services/recordingAccess.service');
 const { queueCalendarSync, syncCalendarEvent, markCalendarSyncFailed } = require('./services/googleCalendar.service');
 
 const WORKER_CONCURRENCY = parseInt(
@@ -703,9 +703,23 @@ function startMeetWorker() {
   const recoveryInterval = setInterval(recoverDueMeetJobs, 10 * 1000);
   recoverDueMeetJobs();
   let accessReconciliation;
+  let accessInitialized = false;
+  let nextInitialization = 0;
   function sweepRecordingAccess() {
-    if (accessReconciliation) return;
-    accessReconciliation = reconcileDueRecordingAccess(getService)
+    if (accessReconciliation || Date.now() < nextInitialization) return;
+    accessReconciliation = (async () => {
+      if (!accessInitialized) {
+        try {
+          await initializeRecordingAccess(getService);
+          accessInitialized = true;
+        } catch (error) {
+          nextInitialization = Date.now() + 60_000;
+          console.error('[recording-access] startup validation failed', error.message);
+          return;
+        }
+      }
+      await reconcileDueRecordingAccess(getService);
+    })()
       .catch((error) => console.error('[recording-access] sweep failed', error.code || error.name))
       .finally(() => { accessReconciliation = null; });
   }

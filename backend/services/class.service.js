@@ -430,7 +430,7 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       Number(row.attendance_threshold_percent),
     );
     const gracePeriodMinutes = input.gracePeriodMinutes === undefined
-      ? Number(row.grace_period_minutes)
+      ? Number(row.grace_period_minutes ?? 0)
       : validateGracePeriod(input.gracePeriodMinutes);
     const autoRecordingEnabled = validateAutoRecording(
       input.autoRecordingEnabled,
@@ -551,7 +551,7 @@ function getJoinState(row, now = new Date()) {
   if (now < new Date(row.scheduled_start_at)) return 'too_early';
   if (row.actual_end_at && now >= new Date(row.actual_end_at)) return 'ended';
   const graceEnd = new Date(row.planned_end_at).getTime() +
-    Number(row.grace_period_minutes || 30) * ONE_MINUTE_MS;
+    Number(row.grace_period_minutes ?? 0) * ONE_MINUTE_MS;
   if (now.getTime() >= graceEnd) return 'ended';
   return 'joinable';
 }
@@ -567,12 +567,12 @@ function getFacilitatorJoinState(row, now = new Date()) {
   return 'joinable';
 }
 
-function validateGracePeriod(value, fallback = 30) {
+function validateGracePeriod(value, fallback = 0) {
   const minutes = parseNumericInput(value, fallback);
-  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 24 * 60) {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 24 * 60) {
     throw createHttpError(
       400,
-      'Grace period must be a whole number between 1 and 1440 minutes.',
+      'Grace period must be a whole number between 0 and 1440 minutes.',
       'gracePeriodMinutes',
     );
   }

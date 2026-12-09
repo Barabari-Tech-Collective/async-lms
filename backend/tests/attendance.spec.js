@@ -49,13 +49,13 @@ test('calculateAttendanceMetrics merges overlapping sessions', () => {
 
   assert.deepEqual(result[0], {
     studentId: 'student-1',
-    attendedMinutes: 70,
-    attendancePercentage: 77.78,
+    attendedMinutes: 60,
+    attendancePercentage: 100,
     attendanceStatus: 'present',
   });
 });
 
-test('calculateAttendanceMetrics clips sessions to the class window and grace period', () => {
+test('calculateAttendanceMetrics clips sessions to the scheduled window despite stored grace', () => {
   const result = calculateAttendanceMetrics(
     classRow(),
     [{ student_id: 'student-1' }],
@@ -66,7 +66,7 @@ test('calculateAttendanceMetrics clips sessions to the class window and grace pe
     }],
   );
 
-  assert.equal(result[0].attendedMinutes, 90);
+  assert.equal(result[0].attendedMinutes, 60);
   assert.equal(result[0].attendancePercentage, 100);
 });
 
@@ -86,14 +86,14 @@ test('calculateAttendanceMetrics applies the configured attendance threshold', (
   assert.equal(result[0].attendanceStatus, 'present');
 });
 
-test('attendance uses the capped duration when a class ends beyond grace', () => {
+test('attendance gives full credit for the scheduled hour when a class ends beyond grace', () => {
   const [result] = calculateAttendanceMetrics(classRow(), [{ student_id: 'student-1' }], [{
     matched_student_id: 'student-1',
     joined_at: '2026-01-01T10:00:00Z',
     left_at: '2026-01-01T11:00:00Z',
   }]);
-  assert.equal(result.attendancePercentage, 66.67);
-  assert.equal(result.attendanceStatus, 'absent');
+  assert.equal(result.attendancePercentage, 100);
+  assert.equal(result.attendanceStatus, 'present');
 });
 
 test('one minute attended in a class that ends two minutes after its start is 50%', () => {
@@ -111,18 +111,55 @@ test('one minute attended in a class that ends two minutes after its start is 50
   assert.equal(result.attendanceStatus, 'present');
 });
 
-test('attendance uses the actual end when a class ends within grace', () => {
-  const [result] = calculateAttendanceMetrics(
-    classRow({ actual_end_at: '2026-01-01T11:10:00.000Z', grace_period_minutes: 15 }),
-    [{ student_id: 'student-1' }],
-    [{
-      matched_student_id: 'student-1',
-      joined_at: '2026-01-01T10:35:00.000Z',
-      left_at: '2026-01-01T11:15:00.000Z',
-    }],
-  );
-  assert.equal(result.attendedMinutes, 35);
+test('attendance uses the earlier scheduled or confirmed end for early and late participation', () => {
+  const time = (offset) => new Date(Date.parse('2026-01-01T10:00:00Z') + offset * 60_000);
+  for (const [actual, joined, left, minutes, percentage] of [
+    [30, 0, 40, 30, 100],
+    [50, 0, 50, 50, 100],
+    [50, 5, 50, 45, 90],
+    [50, 10, 50, 40, 80],
+    [50, 0, 40, 40, 80],
+    [60, 0, 60, 60, 100],
+    [70, 0, 60, 60, 100],
+    [70, 0, 70, 60, 100],
+    [70, 10, 70, 50, 83.33],
+    [70, 0, 50, 50, 83.33],
+    [90, 0, 90, 60, 100],
+  ]) {
+    const [result] = calculateAttendanceMetrics(
+      classRow({ actual_end_at: time(actual), attendance_threshold_percent: 90 }),
+      [{ student_id: 'student-1' }],
+      [{ matched_student_id: 'student-1', joined_at: time(joined), left_at: time(left) }],
+    );
+    assert.equal(result.attendedMinutes, minutes);
+    assert.equal(result.attendancePercentage, percentage);
+    assert.equal(result.attendanceStatus, percentage >= 90 ? 'present' : 'absent');
+  }
+});
+
+test('a missing confirmed end uses the schedule and invalid sessions do not increase attendance', () => {
+  const [result] = calculateAttendanceMetrics(classRow({ actual_end_at: null }), [{ student_id: 's' }], [
+    { matched_student_id: 's', joined_at: 'invalid', left_at: '2026-01-01T11:00:00Z' },
+    { matched_student_id: 's', joined_at: '2026-01-01T10:00:00Z', left_at: 'invalid' },
+    { matched_student_id: 's', joined_at: '2026-01-01T10:30:00Z', left_at: null },
+    { matched_student_id: 's', joined_at: '2026-01-01T10:10:00Z', left_at: '2026-01-01T10:40:00Z' },
+  ]);
+  assert.equal(result.attendedMinutes, 30);
   assert.equal(result.attendancePercentage, 50);
+  assert.throws(() => calculateAttendanceMetrics(classRow({ planned_end_at: null }), [], []),
+    /invalid attendance window/);
+  assert.throws(() => calculateAttendanceMetrics(classRow({ actual_end_at: 'invalid' }), [], []),
+    /invalid attendance window/);
+});
+
+test('a class ending at its start has zero attendance even with session data', () => {
+  const [result] = calculateAttendanceMetrics(
+    classRow({ actual_end_at: '2026-01-01T10:00:00Z' }),
+    [{ student_id: 's' }],
+    [{ matched_student_id: 's', joined_at: '2026-01-01T09:55:00Z', left_at: '2026-01-01T10:05:00Z' }],
+  );
+  assert.equal(result.attendancePercentage, 0);
+  assert.equal(result.attendedMinutes, 0);
 });
 
 test('missing conference data produces a retryable error', () => {
