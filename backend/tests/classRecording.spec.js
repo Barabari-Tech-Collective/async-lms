@@ -493,7 +493,7 @@ test('Meet supports creating and updating spaces with automatic recording disabl
   ]);
 });
 
-test('recording sync fails immediately without retries when no conference record exists', async () => {
+test('recording sync retries when no matching conference record exists yet', async () => {
   pg.query = async (sql) => {
     if (sql.startsWith('SELECT * FROM classes')) {
       return {
@@ -512,6 +512,6 @@ test('recording sync fails immediately without retries when no conference record
   };
   await assert.rejects(
     () => syncRecordings({ class_id: classId }, service),
-    { retryable: false, noRecording: true },
+    { retryable: true, noRecording: true },
   );
 });

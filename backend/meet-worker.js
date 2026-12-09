@@ -19,6 +19,8 @@ const {
   getDueMeetJobs,
 } = require('./services/meetJob.service');
 const {
+  ATTENDANCE_CHECK_INTERVAL_MS,
+  nextAttendanceCheckDelay,
   calculateAttendanceMetrics,
   createConferenceNotReadyError,
 } = require('./services/attendance.service');
@@ -37,7 +39,6 @@ const WORKER_CONCURRENCY = parseInt(
   10,
 );
 const MAX_RETRY_DELAY_MS = 30 * 60 * 1000;
-const ATTENDANCE_SYNC_DELAY_MS = 30 * 1000;
 const PARTICIPANT_SESSION_CONCURRENCY = 5;
 
 let googleMeetService;
@@ -114,7 +115,7 @@ async function processMeetJob(job) {
   }, 30_000);
   const attemptsRemaining = claimedJob.attempt_count < (job.opts.attempts || 3);
   try {
-    await executeOperation(claimedJob, { retryEmptyParticipants: attemptsRemaining });
+    await executeOperation(claimedJob);
     await markMeetJobSucceeded(claimedJob);
   } catch (error) {
     const retryable =
@@ -141,6 +142,20 @@ async function processMeetJob(job) {
       await markMeetJobFailed(claimedJob, recordingFailureCode(error));
       return;
     }
+    if (claimedJob.operation === 'sync_meet_sessions') {
+      if (retryable) {
+        const { rows: [item] } = await pool.query(
+          'SELECT actual_end_at FROM classes WHERE id = $1', [claimedJob.class_id],
+        );
+        const delay = nextAttendanceCheckDelay(item?.actual_end_at);
+        if (delay !== null) {
+          await markMeetJobRetrying(claimedJob, error, delay);
+          return;
+        }
+      }
+      await markMeetJobFailed(claimedJob, error);
+      return;
+    }
     const retryDelay = Math.min(
       5000 * 2 ** Math.max(claimedJob.attempt_count - 1, 0),
       MAX_RETRY_DELAY_MS,
@@ -161,27 +176,14 @@ async function processMeetJob(job) {
       throw error;
     }
 
-    if (claimedJob.operation === 'sync_meet_sessions' && error.noConferenceRecord) {
-      await finalizeNoConferenceAttendance(claimedJob.class_id);
-      await markMeetJobSucceeded(claimedJob);
-      console.info(JSON.stringify({
-        component: 'meet-worker',
-        operation: 'sync_meet_sessions',
-        classId: claimedJob.class_id,
-        stage: 'finalized_no_conference',
-      }));
-      return;
-    }
-
     await markMeetJobFailed(claimedJob, error);
-    if (claimedJob.operation === 'sync_meet_sessions') job.discard();
     throw error;
   } finally {
     clearInterval(heartbeat);
   }
 }
 
-async function executeOperation(meetJob, options) {
+async function executeOperation(meetJob) {
   if (meetJob.operation === 'sync_calendar_event') return syncCalendarEvent(meetJob);
   const service = getService();
 
@@ -191,7 +193,7 @@ async function executeOperation(meetJob, options) {
     case 'end_meet_space':
       return endMeetSpace(meetJob, service);
     case 'sync_meet_sessions':
-      return syncMeetSessions(meetJob, service, options);
+      return syncMeetSessions(meetJob, service);
     case 'sync_recordings':
       return syncRecordings(meetJob, service);
     case 'cleanup_memberships':
@@ -398,7 +400,7 @@ async function endMeetSpace(meetJob, service) {
   logTiming('end_meet_space', meetJob.class_id, 'total', startedAt);
 }
 
-async function syncMeetSessions(meetJob, service, { retryEmptyParticipants = false } = {}) {
+async function syncMeetSessions(meetJob, service) {
   const startedAt = Date.now();
   const result = await pool.query(
     `SELECT id, meet_space_name, meet_uri, scheduled_start_at, actual_end_at,
@@ -428,9 +430,7 @@ async function syncMeetSessions(meetJob, service, { retryEmptyParticipants = fal
   const overlappingRecords = listOverlappingConferenceRecords(conferenceRecords, classRow);
   if (!overlappingRecords.length) {
     const error = createConferenceNotReadyError(meetJob.class_id);
-    const meetError = new GoogleMeetError(error.message, { retryable: error.retryable });
-    meetError.noConferenceRecord = Boolean(error.noConferenceRecord);
-    throw meetError;
+    throw new GoogleMeetError(error.message, { retryable: error.retryable });
   }
   const processingResult = await pool.query(
     `UPDATE classes SET status = 'processing', updated_at = NOW()
@@ -449,17 +449,20 @@ async function syncMeetSessions(meetJob, service, { retryEmptyParticipants = fal
     );
   }
   const participantSessionStartedAt = Date.now();
-  let foundParticipants = false;
   for (const record of overlappingRecords) {
     const participants = await service.listParticipants(record.name);
-    if (participants.length) foundParticipants = true;
-    await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
+    if (!participants.length) {
+      throw new GoogleMeetError('Google Meet has not returned any participants yet', { retryable: true });
+    }
+    const sessionsByParticipant = await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
       const sessions = await service.listParticipantSessions(participant.name);
-      await saveMeetSessions(meetJob.class_id, record, participant, sessions);
+      return { participant, sessions };
     });
-  }
-  if (!foundParticipants && retryEmptyParticipants) {
-    throw new GoogleMeetError('Google Meet has not returned any participants yet', { retryable: true });
+    if (sessionsByParticipant.some(({ sessions }) => !sessions.some((session) => session.startTime))) {
+      throw new GoogleMeetError('Google Meet has not returned all participant sessions yet', { retryable: true });
+    }
+    await mapWithConcurrency(sessionsByParticipant, PARTICIPANT_SESSION_CONCURRENCY, ({ participant, sessions }) =>
+      saveMeetSessions(meetJob.class_id, record, participant, sessions));
   }
   logTiming('sync_meet_sessions', meetJob.class_id, 'participant_sessions', participantSessionStartedAt, {
     concurrency: PARTICIPANT_SESSION_CONCURRENCY,
@@ -559,9 +562,9 @@ async function enqueueSessionSync(classId) {
     classId,
     operation: 'sync_meet_sessions',
     idempotencyKey: `class:${classId}:sync-meet-sessions`,
-    availableAt: new Date(Date.now() + ATTENDANCE_SYNC_DELAY_MS),
+    availableAt: new Date(Date.now() + ATTENDANCE_CHECK_INTERVAL_MS),
   });
-  await enqueueMeetJob(syncJob, { delay: ATTENDANCE_SYNC_DELAY_MS });
+  await enqueueMeetJob(syncJob, { delay: ATTENDANCE_CHECK_INTERVAL_MS });
 }
 
 async function ensureSessionSyncQueued(classId) {
@@ -577,16 +580,6 @@ async function ensureSessionSyncQueued(classId) {
     return;
   }
   await enqueueSessionSync(classId);
-}
-
-async function finalizeNoConferenceAttendance(classId) {
-  await calculateAttendance(classId);
-  await pool.query(
-    `UPDATE classes
-        SET status = 'ended', updated_at = NOW()
-      WHERE id = $1 AND status IN ('sync_pending', 'processing')`,
-    [classId],
-  );
 }
 
 async function calculateAttendance(classId) {

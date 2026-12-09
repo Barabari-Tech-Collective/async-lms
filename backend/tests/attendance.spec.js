@@ -3,7 +3,17 @@ const assert = require('node:assert/strict');
 const {
   calculateAttendanceMetrics,
   createConferenceNotReadyError,
+  nextAttendanceCheckDelay,
 } = require('../services/attendance.service');
+
+test('attendance retry slots are 30 seconds apart and stop at ten minutes', () => {
+  const endedAt = new Date('2026-01-01T10:00:00.000Z');
+  const end = endedAt.getTime();
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 30_000), 30_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 32_000), 28_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 570_000), 30_000);
+  assert.equal(nextAttendanceCheckDelay(endedAt, end + 600_000), null);
+});
 
 function classRow(overrides = {}) {
   return {

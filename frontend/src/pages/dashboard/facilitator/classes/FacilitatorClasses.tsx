@@ -1924,7 +1924,7 @@ function ClassAttendance({
               role='status'
               className='rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-sm text-amber-900'
             >
-              Attendance is processing. Results will appear automatically.
+              Waiting for Google Meet attendance data. Results will appear automatically.
             </p>
           )}
           {status === 'failed' && (
@@ -1933,7 +1933,7 @@ function ClassAttendance({
               className='rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700'
             >
               {activeItem.actualEndAt
-                ? 'Class processing failed. Attendance is unavailable.'
+                ? 'Attendance data is unavailable. Use Retry attendance sync to check Google Meet again.'
                 : 'Google Meet setup failed. This class is unavailable.'}
             </p>
           )}

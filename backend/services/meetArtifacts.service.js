@@ -34,7 +34,7 @@ async function syncRecordings(meetJob, service) {
     }
   }
   if (!conference) {
-    const error = new GoogleMeetError('No Meet recording found yet', { retryable: false });
+    const error = new GoogleMeetError('No Meet recording found yet', { retryable: true });
     error.noRecording = true;
     throw error;
   }

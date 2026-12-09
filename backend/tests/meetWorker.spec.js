@@ -213,7 +213,7 @@ test('parallel classes sync their own Meet records and resume after a partial sy
   t.mock.method(console, 'info', () => {});
 
   await assert.rejects(
-    syncMeetSessions({ class_id: 'b' }, service, { retryEmptyParticipants: true }),
+    syncMeetSessions({ class_id: 'b' }, service),
     { retryable: true, message: /has not returned any participants/ },
   );
   assert.equal(attendance.b, undefined);

@@ -1,3 +1,15 @@
+const ATTENDANCE_CHECK_INTERVAL_MS = 30_000;
+const ATTENDANCE_CHECK_WINDOW_MS = 10 * 60_000;
+
+function nextAttendanceCheckDelay(actualEndAt, now = Date.now()) {
+  if (!actualEndAt) return null;
+  const elapsed = now - new Date(actualEndAt).getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= ATTENDANCE_CHECK_WINDOW_MS) return null;
+  const nextSlot = (Math.floor(elapsed / ATTENDANCE_CHECK_INTERVAL_MS) + 1) *
+    ATTENDANCE_CHECK_INTERVAL_MS;
+  return nextSlot - elapsed;
+}
+
 function calculateAttendanceMetrics(classRow, rosterRows, sessionRows) {
   const windowStart = new Date(classRow.scheduled_start_at).getTime();
   const plannedEnd = new Date(classRow.planned_end_at).getTime();
@@ -71,6 +83,8 @@ function createConferenceNotReadyError(classId) {
 }
 
 module.exports = {
+  ATTENDANCE_CHECK_INTERVAL_MS,
+  nextAttendanceCheckDelay,
   calculateAttendanceMetrics,
   createConferenceNotReadyError,
 };
