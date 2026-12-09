@@ -477,11 +477,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
           );
         const evsValid =
           evs.length === 0 ||
-          evs.every(
-            (ev) =>
-              Boolean(ev.title?.trim()) &&
-              Boolean(ev.organizer?.trim() || ev.eventType?.trim())
-          );
+          evs.every((ev) => Boolean(ev.title?.trim()));
         return certsValid && evsValid;
       }
       case 7: {
@@ -699,10 +695,6 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
         const ev = evs[i];
         if (!ev.title?.trim()) {
           toast.error(`Event #${i + 1}: Please enter the event title.`);
-          return false;
-        }
-        if (!ev.organizer?.trim()) {
-          toast.error(`Event #${i + 1}: Please enter the organizer / host name.`);
           return false;
         }
         if (ev.credentialUrl) {
@@ -2018,7 +2010,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                           </div>
                           <div>
                             <label className='block text-xs font-semibold text-[#374151] mb-1'>
-                              Issue Date (Optional)
+                              Issue Date
                             </label>
                             <input
                               type='text'

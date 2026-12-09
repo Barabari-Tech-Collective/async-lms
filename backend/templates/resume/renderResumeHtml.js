@@ -23,6 +23,12 @@ function buildStyles(cfg) {
 
   return `
     ${pageRule}
+    :root {
+      --resume-font-size: ${cfg.fontSize};
+      --resume-line-height: ${cfg.lineHeight};
+      --resume-sec-gap: 13px;
+      --resume-item-gap: 8px;
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -30,8 +36,8 @@ function buildStyles(cfg) {
       background: #ffffff;
       color: ${cfg.textColor};
       font-family: ${cfg.fontFamily};
-      font-size: ${cfg.fontSize};
-      line-height: ${cfg.lineHeight};
+      font-size: var(--resume-font-size);
+      line-height: var(--resume-line-height);
       font-variant-numeric: lining-nums;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
@@ -47,7 +53,7 @@ function buildStyles(cfg) {
       ${cfg.topBarColor ? `border-top: 4px solid ${cfg.topBarColor}; padding-top: 10px;` : ''}
     }
 
-    .section { margin-bottom: 13px; }
+    .section { margin-bottom: var(--resume-sec-gap); }
     .avoid-break { break-inside: avoid; page-break-inside: avoid; }
     .sec-head { break-after: avoid; page-break-after: avoid; margin-bottom: 6px; }
     .sec-title {
@@ -150,12 +156,12 @@ function buildStyles(cfg) {
     .summary-text { text-align: justify; }
     .summary-boxed { border-left: 4px solid #1e293b; background: #f8fafc; padding: 10px 12px; border-radius: 0 6px 6px 0; }
     .row-between { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-    .item-block { margin-bottom: 8px; }
+    .item-block { margin-bottom: var(--resume-item-gap); }
     .item-block:last-child { margin-bottom: 0; }
-    .item-title { font-weight: 700; font-size: 12px; color: ${cfg.id === 'ivy-standard' ? '#000' : '#0f172a'}; }
-    .item-sub { font-size: 11.5px; color: ${cfg.id === 'ivy-standard' ? '#000' : '#475569'}; }
-    .item-sub-accent { font-size: 11.5px; font-weight: 600; color: ${cfg.accentColor}; }
-    .item-date { font-size: 11px; color: ${cfg.id === 'ivy-standard' ? '#000' : '#64748b'}; white-space: nowrap; flex-shrink: 0; }
+    .item-title { font-weight: 700; font-size: 1.09em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#0f172a'}; }
+    .item-sub { font-size: 1.04em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#475569'}; }
+    .item-sub-accent { font-size: 1.04em; font-weight: 600; color: ${cfg.accentColor}; }
+    .item-date { font-size: 1.0em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#64748b'}; white-space: nowrap; flex-shrink: 0; }
     .italic { font-style: italic; }
 
     .bullets-disc { list-style: disc; margin: 3px 0 0 16px; }
