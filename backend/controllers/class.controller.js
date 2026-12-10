@@ -70,7 +70,9 @@ function classSchedulingDetails(row) {
     collegeId: row.target_all_colleges ? 'all' : (row.target_college_id ?? null),
     collegeName: row.target_all_colleges ? 'All colleges' : (row.target_college_name ?? null),
     batch: row.target_batch ?? null,
-    calendarSyncStatus: row.calendar_sync_status || 'not_started',
+    calendarSyncStatus: row.calendar_sync_status === 'syncing'
+      ? 'pending'
+      : row.calendar_sync_status || 'not_started',
     calendarEventExists: Boolean(row.google_calendar_event_id),
   };
 }

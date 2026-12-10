@@ -181,6 +181,7 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
       otherFacilitator: { id: uuid(3), role: 'facilitator' },
     };
     const driveGrants = new Map();
+    let onCreateReader;
     const testModules = {
       '../config/pg': db,
       '../services/meetQueue.service': {},
@@ -190,6 +191,7 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
         listPermissions: async () => [...driveGrants.values()],
         restrictRecordingDownloads: async () => {},
         createReaderPermission: async (_meet, _file, emailAddress) => {
+          await onCreateReader?.();
           const grant = { id: 'reader-' + emailAddress, type: 'user', role: 'reader', emailAddress };
           driveGrants.set(grant.id, grant);
           return grant;
@@ -281,7 +283,28 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
       INSERT INTO meet_jobs VALUES ('class:${uuid(41)}:sync-recordings', 'failed', 'GOOGLE_AUTHORIZATION');
     `);
     await db.query(snapshotRecordingAudience.replaceAll('snapshot_recording_colleges()', 'pg_temp.snapshot_recording_colleges()'));
-    await db.query(queueRecordingAccessChanges.replaceAll('queue_recording_access_change()', 'pg_temp.queue_recording_access_change()'));
+    await db.query(`
+      CREATE FUNCTION pg_temp.queue_recording_access_change() RETURNS trigger
+        LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;
+      CREATE TRIGGER queue_recording_access AFTER INSERT OR DELETE ON user_subjects
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.queue_recording_access_change();
+      CREATE TRIGGER queue_recording_access AFTER INSERT OR UPDATE OR DELETE ON class_students
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.queue_recording_access_change();
+    `);
+    const triggerSql = queueRecordingAccessChanges.replace(
+      /\b(queue_recording_access_(?:change|class_students|user_subjects))\(\)/g, 'pg_temp.$1()',
+    );
+    const rosterTriggers = async () => (await db.query(`
+      SELECT tgrelid::regclass::text AS relation, tgname, oid, tgtype
+        FROM pg_trigger
+       WHERE tgrelid IN ('user_subjects'::regclass, 'class_students'::regclass) AND NOT tgisinternal
+       ORDER BY relation, tgname
+    `)).rows;
+    await db.query(triggerSql);
+    const installed = await rosterTriggers();
+    assert.deepEqual(installed.map(({ tgtype }) => tgtype), [8, 4, 16, 8, 4]);
+    await db.query(triggerSql);
+    assert.deepEqual(await rosterTriggers(), installed);
     const asFacilitator = await request('/?recordings=true&limit=1&page=2', 'facilitator');
     assert.equal(asFacilitator.status, 200);
     const facilitatorPage = await asFacilitator.json();
@@ -303,6 +326,18 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     const pastClass = uuid(42);
     const details = `/${pastClass}/recordings`;
     const clipId = uuid(80);
+    const isRecordingDue = async () =>
+      (await db.query('SELECT drive_access_check_at <= NOW() AS due FROM class_recordings')).rows[0].due;
+    const tempRoster = [uuid(91), uuid(92)];
+    for (const change of [
+      `INSERT INTO class_students (class_id, student_id) SELECT $1, unnest($2::uuid[])`,
+      `UPDATE class_students SET roster_status = 'removed' WHERE class_id = $1 AND student_id = ANY($2::uuid[])`,
+      `DELETE FROM class_students WHERE class_id = $1 AND student_id = ANY($2::uuid[])`,
+    ]) {
+      await db.query("UPDATE class_recordings SET drive_access_check_at = 'infinity'");
+      await db.query(change, [pastClass, tempRoster]);
+      assert.equal(await isRecordingDue(), true);
+    }
     const rollout = process.env.RECORDING_PLAYBACK_DELIVERY;
     process.env.RECORDING_PLAYBACK_DELIVERY = 'drive_embed';
     routeTest.after(() => {
@@ -365,6 +400,17 @@ test('PostgreSQL dashboard results respect assignments, college batches, and mid
     await db.query('DELETE FROM user_subjects WHERE user_id = $1 AND subject_id = $2', [users.newStudent.id, web]);
     assert.equal((await request(details, 'newStudent')).status, 404);
     assert.equal(await getRecordingAccess(clipId, pastClass, users.newStudent), undefined);
+    await reconcileDueRecordingAccess(() => ({}));
+    assert.equal(driveGrants.size, 0);
+
+    // An enrollment removed during a Drive write must stay queued for another sweep.
+    await db.query('INSERT INTO user_subjects VALUES ($1, $2)', [users.newStudent.id, web]);
+    onCreateReader = () => db.query('DELETE FROM user_subjects WHERE user_id = $1 AND subject_id = $2',
+      [users.newStudent.id, web]);
+    await reconcileDueRecordingAccess(() => ({}));
+    assert.equal(driveGrants.size, 1);
+    assert.equal(await isRecordingDue(), true);
+    onCreateReader = undefined;
     await reconcileDueRecordingAccess(() => ({}));
     assert.equal(driveGrants.size, 0);
   });

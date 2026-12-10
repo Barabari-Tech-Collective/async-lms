@@ -19,7 +19,10 @@ Object.assign(process.env, {
   GOOGLE_IDENTITY_STATE_SECRET: stateSecret,
 });
 
-const db = { query: async () => ({ rowCount: 0 }) };
+const db = {
+  query: async (sql) => ({ rowCount: /^INSERT/.test(sql) ? 1 : 0 }),
+  connect: async () => ({ query: (...args) => db.query(...args), release() {} }),
+};
 require.cache[require.resolve('../config/pg')] = { exports: db };
 require.cache[require.resolve('../middlewares/verfiyToken')] = {
   exports(req, res, next) {
@@ -112,7 +115,7 @@ test('Meet linking sets the nonce on navigation and validates state before PKCE 
   assert.equal(createPkceChallenge(codeVerifier), google.searchParams.get('code_challenge'));
 });
 
-test('facilitator linking verifies Google identity and returns to facilitator settings', async (t) => {
+test('facilitator linking rejects a Google account already linked to a student', async (t) => {
   const app = express();
   app.use(route, require('../routes/googleIdentity.routes'));
   const server = app.listen(0, '127.0.0.1');
@@ -121,11 +124,23 @@ test('facilitator linking verifies Google identity and returns to facilitator se
   const base = `http://127.0.0.1:${server.address().port}${route}`;
   const settings = frontend + '/dashboard/facilitator/settings?meet_link=';
   let isVerified = false;
+  let studentHasLink = true;
   t.mock.method(OAuth2Client.prototype, 'getToken', async () => ({ tokens: { id_token: 'test-id' } }));
   t.mock.method(OAuth2Client.prototype, 'verifyIdToken', async () => ({
     getPayload: () => ({ sub: '123456789', email: 'Facilitator@example.net', email_verified: isVerified }),
   }));
   const query = t.mock.method(db, 'query', async (sql, params) => {
+    if (/^(BEGIN|COMMIT)/.test(sql)) return {};
+    if (sql.includes('pg_advisory_xact_lock')) {
+      assert.deepEqual(params, ['google-identity:users/123456789']);
+      return {};
+    }
+    if (sql.includes('SELECT 1 FROM student_google_identities')) {
+      assert.match(sql, /status <> 'revoked'/);
+      assert.match(sql, /SELECT 1 FROM facilitator_google_identities/);
+      assert.deepEqual(params, ['facilitator-1', 'users/123456789', 'facilitator']);
+      return { rowCount: Number(studentHasLink) };
+    }
     assert.match(sql, /facilitator_google_identities/);
     assert.equal(params[0], 'facilitator-1');
     if (sql.includes('INSERT')) {
@@ -154,6 +169,14 @@ test('facilitator linking verifies Google identity and returns to facilitator se
   assert.equal((await callback({ code: 'test-code' })).headers.get('location'), settings + 'invalid_identity');
   assert.equal(query.mock.callCount(), 0);
   isVerified = true;
+  const audit = t.mock.method(console, 'log', () => {});
+  assert.equal((await callback({ code: 'test-code' })).headers.get('location'), settings + 'conflict');
+  assert.equal(query.mock.calls.some(({ arguments: [sql] }) => sql.includes('INSERT')), false);
+  const [, entry] = audit.mock.calls[0].arguments;
+  assert.equal(JSON.parse(entry).action, 'GOOGLE_IDENTITY_CONFLICT');
+  assert.equal(JSON.parse(entry).entityType, 'facilitator_google_identity');
+
+  studentHasLink = false;
   assert.equal((await callback({ code: 'test-code' })).headers.get('location'), settings + 'success');
   const identity = await (await fetch(base, { headers })).json();
   assert.equal(identity.data.email, 'facilitator@example.net');

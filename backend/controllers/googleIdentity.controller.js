@@ -241,79 +241,86 @@ exports.callback = async (req, res) => {
       return finish('invalid_identity');
     }
 
-    if (role === 'facilitator') {
-      const saved = await pool.query(
-        `INSERT INTO facilitator_google_identities (facilitator_id, meet_user_id, google_email)
-         SELECT u.id, $2, $3 FROM users u
-         JOIN roles r ON r.id = u.role_id AND r.role_key = 'FACILITATOR'
-         WHERE u.id = $1 AND u.deleted_at IS NULL
-         ON CONFLICT (facilitator_id) DO UPDATE SET meet_user_id = EXCLUDED.meet_user_id,
-           google_email = EXCLUDED.google_email, verified_at = NOW()`,
-        [statePayload.sub, meetUserId, email],
-      );
-      if (!saved.rowCount) return finish('failed');
+    const result = await saveGoogleIdentity(role, statePayload.sub, meetUserId, email);
+    if (result !== 'failed') {
       logAction({
         req,
         path: req.baseUrl + req.path,
-        action: 'GOOGLE_IDENTITY_LINKED',
-        entityType: 'facilitator_google_identity',
+        action: result === 'conflict' ? 'GOOGLE_IDENTITY_CONFLICT' : 'GOOGLE_IDENTITY_LINKED',
+        entityType: `${role}_google_identity`,
         entityId: statePayload.sub,
+        details: result === 'conflict'
+          ? { reason: 'meet_user_id_already_linked', google_email: email }
+          : role === 'student'
+            ? { google_email: email, verification_method: 'google_identity_mapping' }
+            : undefined,
       });
-      return finish('success');
     }
-
-    const conflict = await pool.query(
-      `SELECT student_id
-         FROM student_google_identities
-        WHERE meet_user_id = $1
-          AND status <> 'revoked'
-        LIMIT 1`,
-      [meetUserId],
-    );
-    if (conflict.rowCount && conflict.rows[0].student_id !== statePayload.sub) {
-      logAction({
-        req,
-        path: req.baseUrl + req.path,
-        action: 'GOOGLE_IDENTITY_CONFLICT',
-        entityType: 'student_google_identity',
-        entityId: statePayload.sub,
-        details: { reason: 'meet_user_id_already_linked', google_email: email },
-      });
-      return finish('conflict');
-    }
-
-    await pool.query(
-      `INSERT INTO student_google_identities
-         (student_id, meet_user_id, google_email, status,
-          verification_method, verified_at, updated_at)
-       VALUES ($1, $2, $3, 'verified', 'google_identity_mapping', NOW(), NOW())
-       ON CONFLICT (student_id) WHERE status <> 'revoked'
-       DO UPDATE SET
-         meet_user_id = EXCLUDED.meet_user_id,
-         google_email = EXCLUDED.google_email,
-         status = 'verified',
-         verification_method = EXCLUDED.verification_method,
-         verified_at = NOW(),
-         review_reason = NULL,
-         updated_at = NOW()`,
-      [statePayload.sub, meetUserId, email],
-    );
-
-    logAction({
-      req,
-      path: req.baseUrl + req.path,
-      action: 'GOOGLE_IDENTITY_LINKED',
-      entityType: 'student_google_identity',
-      entityId: statePayload.sub,
-      details: { google_email: email, verification_method: 'google_identity_mapping' },
-    });
-    return finish('success');
+    return finish(result);
   } catch (error) {
     if (error instanceof jwt.JsonWebTokenError) {
       return finish('state_mismatch');
     }
-    if (error.code === '23505') return finish('conflict');
     console.error('[google-identity] Callback failed');
     return finish('failed');
   }
 };
+
+async function saveGoogleIdentity(role, userId, meetUserId, email) {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+    // Serialize claims for the same account across both identity tables.
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+      `google-identity:${meetUserId}`,
+    ]);
+    const conflict = await db.query(
+      `SELECT 1 FROM student_google_identities
+        WHERE meet_user_id = $2 AND status <> 'revoked'
+          AND ($3 <> 'student' OR student_id <> $1)
+       UNION ALL
+       SELECT 1 FROM facilitator_google_identities
+        WHERE meet_user_id = $2
+          AND ($3 <> 'facilitator' OR facilitator_id <> $1)
+       LIMIT 1`,
+      [userId, meetUserId, role],
+    );
+    if (conflict.rowCount) {
+      await db.query('COMMIT');
+      return 'conflict';
+    }
+
+    const saved = await db.query(
+      role === 'facilitator'
+        ? `INSERT INTO facilitator_google_identities (facilitator_id, meet_user_id, google_email)
+           SELECT u.id, $2, $3 FROM users u
+           JOIN roles r ON r.id = u.role_id AND r.role_key = 'FACILITATOR'
+           WHERE u.id = $1 AND u.deleted_at IS NULL
+           ON CONFLICT (facilitator_id) DO UPDATE SET meet_user_id = EXCLUDED.meet_user_id,
+             google_email = EXCLUDED.google_email, verified_at = NOW()`
+        : `INSERT INTO student_google_identities
+             (student_id, meet_user_id, google_email, status,
+              verification_method, verified_at, updated_at)
+           VALUES ($1, $2, $3, 'verified', 'google_identity_mapping', NOW(), NOW())
+           ON CONFLICT (student_id) WHERE status <> 'revoked'
+           DO UPDATE SET
+             meet_user_id = EXCLUDED.meet_user_id,
+             google_email = EXCLUDED.google_email,
+             status = 'verified',
+             verification_method = EXCLUDED.verification_method,
+             verified_at = NOW(),
+             review_reason = NULL,
+             updated_at = NOW()`,
+      [userId, meetUserId, email],
+    );
+
+    await db.query('COMMIT');
+    return saved.rowCount ? 'success' : 'failed';
+  } catch (error) {
+    await db.query('ROLLBACK');
+    if (error.code === '23505') return 'conflict';
+    throw error;
+  } finally {
+    db.release();
+  }
+}
