@@ -1,14 +1,14 @@
 import { Suspense, lazy } from 'react';
-import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import App from '@/App';
 import PrivateRoute from './PrivateRoute';
 import ErrorBoundary from '@/components/common/ErrorBoundary';
 
 // Reload once on chunk load failure (stale CloudFront deployment)
-function lazyWithRetry<T extends React.ComponentType<any>>(
-  factory: () => Promise<{ default: T }>,
-): React.LazyExoticComponent<T> {
+function lazyWithRetry<Props extends object>(
+  factory: () => Promise<{ default: React.ComponentType<Props> }>,
+): React.LazyExoticComponent<React.ComponentType<Props>> {
   return lazy(() =>
     factory().catch(() => {
       if (!sessionStorage.getItem('chunk_reload')) {
@@ -82,14 +82,17 @@ const ResumeBuilder = lazyWithRetry(
 const StudentAnalytics = lazyWithRetry(
   () => import('@/pages/dashboard/student/StudentAnalytics'),
 );
+const StudentClasses = lazyWithRetry(
+  () => import('@/pages/dashboard/student/StudentClasses'),
+);
+const StudentAttendanceDashboard = lazyWithRetry(
+  () => import('@/pages/dashboard/student/StudentAttendanceDashboard'),
+);
 const CourseViewLayout = lazyWithRetry(() => import('@/layouts/CourseLayout'));
 
 // Facilitator Dashboard
 const FacilitatorDashboardLayout = lazyWithRetry(
   () => import('@/layouts/FacilitatorDashboardLayout'),
-);
-const FacilitatorHome = lazyWithRetry(
-  () => import('@/pages/dashboard/facilitator/FacilitatorHome'),
 );
 const FacilitatorStudents = lazyWithRetry(
   () => import('@/pages/dashboard/facilitator/FacilitatorUsers'),
@@ -178,6 +181,15 @@ const AiCurriculumReview = lazyWithRetry(
 const AiCurriculumPreview = lazyWithRetry(
   () => import('@/pages/dashboard/shared/AiCurriculumPreview'),
 );
+const AttendanceDashboard = lazyWithRetry(
+  () => import('@/pages/dashboard/shared/attendance/AttendanceDashboard'),
+);
+const FacilitatorClasses = lazyWithRetry(
+  () => import('@/pages/dashboard/facilitator/classes/FacilitatorClasses'),
+);
+const ClassRecordings = lazyWithRetry(
+  () => import('@/pages/dashboard/shared/attendance/ClassRecordings'),
+);
 
 // ---------- Router ----------
 
@@ -233,6 +245,9 @@ const router = createBrowserRouter([
               { path: 'profile', element: <StudentProfile /> },
               { path: 'settings', element: <StudentSettings /> },
               { path: 'analytics', element: <StudentAnalytics /> },
+              { path: 'attendance', element: <StudentAttendanceDashboard /> },
+              { path: 'attendance/classes', element: <StudentClasses /> },
+              { path: 'attendance/recordings', element: <ClassRecordings /> },
               { path: 'resume-builder', element: <ResumeBuilder /> },
               { path: 'courses', element: <MyCourses /> },
               {
@@ -274,9 +289,12 @@ const router = createBrowserRouter([
             path: 'dashboard/facilitator',
             element: <FacilitatorDashboardLayout />,
             children: [
-              { index: true, element: <FacilitatorHome /> },
+              { index: true, element: <AttendanceDashboard /> },
               { path: 'courses', element: <FacilitatorCourses /> },
               { path: 'students', element: <FacilitatorStudents /> },
+              { path: 'attendance', element: <Navigate to='..' replace /> },
+              { path: 'attendance/classes', element: <FacilitatorClasses /> },
+              { path: 'attendance/recordings', element: <ClassRecordings facilitator /> },
               { path: 'assignments', element: <AssignmentManagement /> },
               { path: 'assignment-management', element: <AssignmentManagement /> },
               { path: 'create-assignment', element: <CreateAssignment /> },
@@ -340,6 +358,7 @@ const router = createBrowserRouter([
               { path: 'learning-flow', element: <LearningFlow /> },
               { path: 'lock-control', element: <LockControl /> },
               { path: 'users', element: <Students /> },
+              { path: 'attendance', element: <AttendanceDashboard /> },
               { path: 'requests', element: <AdminRequests /> },
               { path: 'analytics', element: <Analytics /> },
               { path: 'settings', element: <AdminSettings /> },

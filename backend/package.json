@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "nodemon --env-file=.env.development index.js",
     "start": "node index.js",
+    "meet-worker": "node meet-worker.js",
     "test": "node --test tests/*.spec.js",
     "test:resume": "node --test --test-concurrency=1 tests/resume*.spec.js"
   },

@@ -16,5 +16,14 @@ module.exports = {
         NODE_ENV: 'production',
       },
     },
+    {
+      name: 'meet-worker',
+      script: 'meet-worker.js',
+      instances: 1,
+      kill_timeout: 30000,
+      env: {
+        NODE_ENV: 'production',
+      },
+    },
   ],
 };

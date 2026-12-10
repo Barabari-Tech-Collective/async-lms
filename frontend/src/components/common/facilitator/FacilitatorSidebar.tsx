@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -9,9 +10,11 @@ import {
   Inbox,
   BookOpen,
   X,
+  CalendarCheck,
+  ChevronDown,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { NavLink } from 'react-router';
+import { NavLink, useLocation } from 'react-router';
 import { useAppSelector } from '@/app/hooks';
 import { selectUser } from '@/features/auth/authSelectors';
 import Logo from '../Logo';
@@ -58,17 +61,40 @@ export default function FacilitatorSidebar({
   onCloseMobile?: () => void;
 }) {
   const user = useAppSelector(selectUser);
+  const location = useLocation();
+  const isAttendanceActive = location.pathname.startsWith('/dashboard/facilitator/attendance');
+  const [attendanceMenu, setAttendanceMenu] = useState({
+    locationKey: location.key,
+    open: isAttendanceActive,
+  });
+  if (attendanceMenu.locationKey !== location.key) {
+    setAttendanceMenu({ locationKey: location.key, open: isAttendanceActive });
+  }
+  const isAttendanceOpen = attendanceMenu.locationKey === location.key
+    ? attendanceMenu.open
+    : isAttendanceActive;
 
   const handleLinkClick = () => {
-    if (isMobile && onCloseMobile) {
-      onCloseMobile();
+    if (isMobile) {
+      onCloseMobile?.();
+    } else if (isOpen) {
+      toggle();
+    }
+  };
+
+  const handleAttendanceClick = () => {
+    if (!isOpen && !isMobile) {
+      toggle();
+      setAttendanceMenu({ locationKey: location.key, open: true });
+    } else {
+      setAttendanceMenu({ locationKey: location.key, open: !isAttendanceOpen });
     }
   };
 
   return (
     <aside
       className={cn(
-        'h-full flex flex-col transition-all duration-300 bg-slate-900 text-slate-300',
+        'h-full flex flex-col transition-all duration-300 bg-slate-900 text-slate-300 overflow-hidden',
         isMobile ? 'w-full' : isOpen ? 'w-64' : 'w-20',
       )}
     >
@@ -117,13 +143,131 @@ export default function FacilitatorSidebar({
 
       {/* Nav Items */}
       <nav
-        className='flex-1 py-4 px-3 space-y-1.5 overflow-y-auto no-scrollbar [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden'
-        style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+        className={cn(
+          'min-h-0 flex-1 py-4 px-3 space-y-1.5 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden',
+        )}
       >
-        {menuItems.map((item) => (
+        {menuItems.slice(0, 2).map((item) => (
           <NavLink
             key={item.name}
             to={item.path}
+            aria-label={item.name}
+            end={item.path === '/dashboard/facilitator'}
+            onClick={handleLinkClick}
+            className={({ isActive }) =>
+              cn(
+                'flex items-center py-3 rounded-xl transition-all group min-h-[44px]',
+                isOpen || isMobile ? 'gap-3 px-3.5' : 'justify-center px-0',
+                isActive
+                  ? 'bg-slate-800 text-white font-semibold shadow-xs'
+                  : 'hover:bg-slate-800/60 hover:text-white',
+              )
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <item.icon
+                  size={20}
+                  className={cn(
+                    'shrink-0',
+                    isActive
+                      ? 'text-yellow-400'
+                      : 'text-slate-400 group-hover:text-slate-300',
+                  )}
+                />
+                {(isOpen || isMobile) && (
+                  <span className='font-medium text-sm tracking-wide'>
+                    {item.name}
+                  </span>
+                )}
+                {isActive && (isOpen || isMobile) && (
+                  <div className='ml-auto w-1.5 h-1.5 rounded-full bg-yellow-400 shrink-0' />
+                )}
+              </>
+            )}
+          </NavLink>
+        ))}
+
+        {/* Attendance Dropdown */}
+        <div className='space-y-1'>
+          <button
+            type='button'
+            onClick={handleAttendanceClick}
+            aria-label='Attendance'
+            aria-expanded={isAttendanceOpen && (isOpen || isMobile)}
+            className={cn(
+              'w-full flex items-center py-3 rounded-xl transition-all group min-h-[44px]',
+              isOpen || isMobile ? 'gap-3 px-3.5' : 'justify-center px-0',
+              isAttendanceActive
+                ? 'bg-slate-800 text-white font-semibold shadow-xs'
+                : 'hover:bg-slate-800/60 text-slate-300 hover:text-white',
+            )}
+          >
+            <CalendarCheck
+              size={20}
+              className={cn(
+                'shrink-0',
+                isAttendanceActive
+                  ? 'text-yellow-400'
+                  : 'text-slate-400 group-hover:text-slate-300',
+              )}
+            />
+            {(isOpen || isMobile) && (
+              <>
+                <span className='font-medium text-sm tracking-wide flex-1 text-left'>
+                  Attendance
+                </span>
+                <ChevronDown
+                  size={16}
+                  className={cn(
+                    'transition-transform duration-200 text-slate-400',
+                    isAttendanceOpen && 'rotate-180 text-white',
+                  )}
+                />
+              </>
+            )}
+          </button>
+
+          {/* Attendance Submenu */}
+          {isAttendanceOpen && (isOpen || isMobile) && (
+            <div className='pl-9 pr-1 space-y-1 animate-in fade-in duration-150'>
+              <NavLink
+                to='/dashboard/facilitator/attendance/classes'
+                onClick={handleLinkClick}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
+                    isActive
+                      ? 'bg-slate-800/90 text-yellow-400 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40',
+                  )
+                }
+              >
+                Classes
+              </NavLink>
+              <NavLink
+                to='/dashboard/facilitator/attendance/recordings'
+                onClick={handleLinkClick}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center px-3 py-2 rounded-lg text-xs font-medium transition-colors',
+                    isActive
+                      ? 'bg-slate-800/90 text-yellow-400 font-semibold'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40',
+                  )
+                }
+              >
+                Recordings
+              </NavLink>
+            </div>
+          )}
+        </div>
+
+        {menuItems.slice(2).map((item) => (
+          <NavLink
+            key={item.name}
+            to={item.path}
+            aria-label={item.name}
             end={item.path === '/dashboard/facilitator'}
             onClick={handleLinkClick}
             className={({ isActive }) =>
