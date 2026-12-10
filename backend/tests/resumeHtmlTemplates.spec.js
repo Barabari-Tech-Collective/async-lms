@@ -165,7 +165,7 @@ test('All 10 resume templates produce genuine ATS-parseable vector text PDFs wit
 test('Multi-page resume splits cleanly across multiple A4 pages without losing text', async () => {
   const svc = createResumePdfService({ idleTimeoutMs: 60000 });
   try {
-    const manyProjects = Array.from({ length: 8 }, (_, idx) => ({
+    const manyProjects = Array.from({ length: 12 }, (_, idx) => ({
       id: `mp-${idx + 1}`,
       title: `Distributed System Module ${idx + 1}`,
       techStack: ['Node.js', 'Redis', 'PostgreSQL'],
@@ -185,8 +185,39 @@ test('Multi-page resume splits cleanly across multiple A4 pages without losing t
 
     assert.ok(parsed.numpages >= 2, `Expected multi-page PDF (>=2 pages), got ${parsed.numpages}`);
     assert.ok(parsed.text.includes('Distributed System Module 1'));
-    assert.ok(parsed.text.includes('Distributed System Module 8'));
+    assert.ok(parsed.text.includes('Distributed System Module 12'));
     assert.ok(parsed.text.includes('Osmania University'));
+  } finally {
+    await svc.closeBrowser();
+  }
+});
+
+test('Bounded A4 auto-fit expands sparse 1-page resume without overflow and tightens slight overflow onto 1 page', async () => {
+  const svc = createResumePdfService({ idleTimeoutMs: 60000 });
+  try {
+    const sparseHtml = renderResumeHtml({ ...BASE_RESUME, templateId: 'ivy-standard' });
+    const sparsePdf = await svc.renderHtmlToPdf(sparseHtml);
+    const sparseParsed = await pdfParse(sparsePdf);
+    assert.equal(sparseParsed.numpages, 1, 'Expected sparse resume to stay on exactly 1 A4 page after expansion');
+
+    const slightlyLongProjects = Array.from({ length: 4 }, (_, idx) => ({
+      id: `sl-${idx + 1}`,
+      title: `Full Stack Project ${idx + 1}`,
+      techStack: ['React', 'Node.js', 'PostgreSQL'],
+      bullets: [
+        `Built modular service layer #${idx + 1} with clean API contracts and automated tests.`,
+        `Improved rendering throughput by 30% in production benchmark #${idx + 1}.`,
+      ],
+    }));
+    const tightHtml = renderResumeHtml({
+      ...BASE_RESUME,
+      templateId: 'ivy-standard',
+      projects: slightlyLongProjects,
+    });
+    const tightPdf = await svc.renderHtmlToPdf(tightHtml);
+    const tightParsed = await pdfParse(tightPdf);
+    assert.equal(tightParsed.numpages, 1, 'Expected slightly overflowing resume (~1.15p) to tighten onto 1 A4 page');
+    assert.ok(tightParsed.text.includes('Full Stack Project 4'));
   } finally {
     await svc.closeBrowser();
   }

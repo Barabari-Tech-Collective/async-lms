@@ -36,11 +36,23 @@ jobs:
       - uses: actions/checkout@v4
       - name: Deploy Orchestrator to EC2
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          GOOGLE_MEET_CLIENT_ID: ${{ secrets.GOOGLE_MEET_CLIENT_ID }}
+          GOOGLE_MEET_CLIENT_SECRET: ${{ secrets.GOOGLE_MEET_CLIENT_SECRET }}
+          GOOGLE_MEET_REFRESH_TOKEN: ${{ secrets.GOOGLE_MEET_REFRESH_TOKEN }}
+          GOOGLE_MEET_OAUTH_REDIRECT_URI: ${{ secrets.GOOGLE_MEET_OAUTH_REDIRECT_URI }}
+          RECORDING_PLAYBACK_DELIVERY: ${{ vars.RECORDING_PLAYBACK_DELIVERY }}
+          RECORDING_DRIVE_EMBED_CLASS_IDS: ${{ vars.RECORDING_DRIVE_EMBED_CLASS_IDS }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ubuntu
           key: ${{ secrets.EC2_SSH_KEY }}
+          envs: GOOGLE_MEET_CLIENT_ID,GOOGLE_MEET_CLIENT_SECRET,GOOGLE_MEET_REFRESH_TOKEN,GOOGLE_MEET_OAUTH_REDIRECT_URI,RECORDING_PLAYBACK_DELIVERY,RECORDING_DRIVE_EMBED_CLASS_IDS
           script: |
+            if [ -z "$GOOGLE_MEET_CLIENT_ID" ] || [ -z "$GOOGLE_MEET_CLIENT_SECRET" ] || [ -z "$GOOGLE_MEET_REFRESH_TOKEN" ]; then
+              echo '::error::Configure the three Google Meet OAuth secrets for this environment.'
+              exit 1
+            fi
             cd /home/ubuntu/lms-be
             git fetch origin
             git checkout ${{ github.ref_name }}
@@ -79,6 +91,14 @@ jobs:
             echo "GOOGLE_AUTH_CLIENT_ID=${{ secrets.GOOGLE_AUTH_CLIENT_ID }}" >> .env
             echo "GOOGLE_AUTH_CLIENT_SECRET=${{ secrets.GOOGLE_AUTH_CLIENT_SECRET }}" >> .env
             echo "GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }}" >> .env
+            printf 'GOOGLE_MEET_CLIENT_ID=%s\nGOOGLE_MEET_CLIENT_SECRET=%s\nGOOGLE_MEET_REFRESH_TOKEN=%s\nGOOGLE_MEET_OAUTH_REDIRECT_URI=%s\n' \
+              "$GOOGLE_MEET_CLIENT_ID" "$GOOGLE_MEET_CLIENT_SECRET" "$GOOGLE_MEET_REFRESH_TOKEN" "$GOOGLE_MEET_OAUTH_REDIRECT_URI" >> .env
+            printf 'RECORDING_PLAYBACK_DELIVERY=%s\nRECORDING_DRIVE_EMBED_CLASS_IDS=%s\n' \
+              "$RECORDING_PLAYBACK_DELIVERY" "$RECORDING_DRIVE_EMBED_CLASS_IDS" >> .env
+            echo "GOOGLE_IDENTITY_CLIENT_ID=${{ secrets.GOOGLE_IDENTITY_CLIENT_ID }}" >> .env
+            echo "GOOGLE_IDENTITY_CLIENT_SECRET=${{ secrets.GOOGLE_IDENTITY_CLIENT_SECRET }}" >> .env
+            echo "GOOGLE_IDENTITY_CALLBACK_URL=${{ secrets.GOOGLE_IDENTITY_CALLBACK_URL }}" >> .env
+            echo "GOOGLE_IDENTITY_STATE_SECRET=${{ secrets.GOOGLE_IDENTITY_STATE_SECRET }}" >> .env
             echo "FRONTEND_URL=${{ secrets.FRONTEND_URL }}" >> .env
             echo "ORCHESTRATOR_URL=${{ secrets.ORCHESTRATOR_URL }}" >> .env
             echo "WORKER_CAPACITY=${{ secrets.WORKER_CAPACITY }}" >> .env
@@ -123,8 +143,9 @@ jobs:
             pm2 set pm2-logrotate:retain 14
             pm2 set pm2-logrotate:compress true
 
-            # Restart ONLY the orchestrator process via ecosystem.config.js
+            # The API and Meet worker use the same Redis queue on this host.
             pm2 start ecosystem.config.js --only codeguru-lms-prod || pm2 restart codeguru-lms-prod --update-env
+            pm2 startOrRestart ecosystem.config.js --only meet-worker --update-env || exit 1
             pm2 save
 
             # Fail the deploy loudly if no language can execute code.
@@ -228,6 +249,10 @@ jobs:
             echo "GOOGLE_AUTH_CLIENT_ID=${{ secrets.GOOGLE_AUTH_CLIENT_ID }}" >> .env
             echo "GOOGLE_AUTH_CLIENT_SECRET=${{ secrets.GOOGLE_AUTH_CLIENT_SECRET }}" >> .env
             echo "GOOGLE_CALLBACK_URL=${{ secrets.GOOGLE_CALLBACK_URL }}" >> .env
+            echo "GOOGLE_IDENTITY_CLIENT_ID=${{ secrets.GOOGLE_IDENTITY_CLIENT_ID }}" >> .env
+            echo "GOOGLE_IDENTITY_CLIENT_SECRET=${{ secrets.GOOGLE_IDENTITY_CLIENT_SECRET }}" >> .env
+            echo "GOOGLE_IDENTITY_CALLBACK_URL=${{ secrets.GOOGLE_IDENTITY_CALLBACK_URL }}" >> .env
+            echo "GOOGLE_IDENTITY_STATE_SECRET=${{ secrets.GOOGLE_IDENTITY_STATE_SECRET }}" >> .env
             echo "FRONTEND_URL=${{ secrets.FRONTEND_URL }}" >> .env
             echo "CHATGPT_API_KEY=${{ secrets.CHATGPT_API_KEY }}" >> .env
             echo "WORKER_CAPACITY=${{ secrets.WORKER_CAPACITY }}" >> .env

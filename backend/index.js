@@ -130,6 +130,8 @@ const authLimiter = rateLimit({
 const server = http.createServer(app);
 
 app.use('/api/v1/auth', authLimiter, require('./routes/auth.routes'));
+app.use('/api/v1/me/google-identity', require('./routes/googleIdentity.routes'));
+app.use('/api/v1/classes', require('./routes/class.routes'));
 app.use('/api/v1/users', require('./routes/user.routes'));
 app.use('/api/v1/students', require('./routes/student.routes'));
 app.use('/api/v1/editor', require('./routes/editor.routes'));
@@ -152,9 +154,16 @@ app.use('/api/v1/admin/videos', require('./routes/videoRecommendation.routes'));
 app.use('/api/v1/workspace', require('./routes/workspace.route'));
 app.use('/content', express.static(path.join(__dirname, 'data', 'content')));
 const verifyToken = require('./middlewares/verfiyToken');
+const { verifyLocalUploadSignature } = require('./utils/s3');
 app.use(
   '/uploads',
-  verifyToken,
+  (req, res, next) => {
+    const fullPath = `${req.baseUrl || ''}${req.path || ''}`;
+    if (verifyLocalUploadSignature(fullPath, req.query?.exp, req.query?.sig)) {
+      return next();
+    }
+    return verifyToken(req, res, next);
+  },
   express.static(path.join(__dirname, 'public', 'uploads')),
 );
 

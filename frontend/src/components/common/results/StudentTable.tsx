@@ -31,24 +31,59 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const basePath = location.pathname.includes('/facilitator/') ? '/dashboard/facilitator' : '/dashboard/admin';
+  const storageKey = `student_table_state_${assignmentId || evaluation?.assignment_id || location.pathname}`;
+  const [savedTableState] = useState<Record<string, any>>(() => {
+    try {
+      const raw = sessionStorage.getItem(storageKey);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
   const [selectedSubmissions, setSelectedSubmissions] = useState<string[]>([]);
   const [bulkEvaluatorType, setBulkEvaluatorType] = useState<string>('');
   const [bulkReEvaluating, setBulkReEvaluating] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortOrder, setSortOrder] = useState<'alpha' | 'score_desc' | 'score_asc'>('alpha');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'failed'>('all');
-  const [failureReasonFilter, setFailureReasonFilter] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState<string>(savedTableState.searchQuery || '');
+  const [sortOrder, setSortOrder] = useState<'alpha' | 'score_desc' | 'score_asc'>(
+    savedTableState.sortOrder === 'score_desc' || savedTableState.sortOrder === 'score_asc'
+      ? savedTableState.sortOrder
+      : 'alpha'
+  );
+  const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'failed'>(
+    savedTableState.statusFilter === 'evaluated' ||
+    savedTableState.statusFilter === 'not_evaluated' ||
+    savedTableState.statusFilter === 'failed'
+      ? savedTableState.statusFilter
+      : 'all'
+  );
+  const [failureReasonFilter, setFailureReasonFilter] = useState<string>(savedTableState.failureReasonFilter || 'all');
 
   const pageParam = Number(searchParams.get('page'));
   const sizeParam = searchParams.get('size');
-  const [currentPage, setCurrentPage] = useState<number>(pageParam > 0 ? pageParam : 1);
+  const [currentPage, setCurrentPage] = useState<number>(
+    pageParam > 0 ? pageParam : (Number(savedTableState.currentPage) > 0 ? Number(savedTableState.currentPage) : 1)
+  );
   const [pageSize, setPageSize] = useState<number>(() => {
     if (sizeParam === 'all' || sizeParam === '-1') return -1;
     const n = Number(sizeParam);
     if (n === 10 || n === 20 || n === 50) return n;
+    const savedSize = Number(savedTableState.pageSize);
+    if (savedSize === -1 || savedSize === 10 || savedSize === 20 || savedSize === 50) return savedSize;
     return 20; // Default 20 submissions per page for facilitators
   });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        storageKey,
+        JSON.stringify({ searchQuery, sortOrder, statusFilter, failureReasonFilter, currentPage, pageSize })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [storageKey, searchQuery, sortOrder, statusFilter, failureReasonFilter, currentPage, pageSize]);
 
   const getFailureReason = (item: any): string => {
     if (typeof item.feedback === 'string' && item.feedback.trim()) {
@@ -121,7 +156,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     if (reason.includes('timeout') || reason.includes('timed out')) {
       return 'Evaluation Timeout';
     }
-    if (reason.includes('format') || reason.includes('unsupported') || reason.includes('extension') || reason.includes('xlsx') || reason.includes('host') || reason.includes('source') || reason.includes('invalid url')) {
+    if (/\binvalid format\b|\bunsupported format\b|\bfile format\b|\bwrong format\b|\bformat error\b/.test(reason) || reason.includes('unsupported') || reason.includes('extension') || reason.includes('xlsx') || reason.includes('host') || reason.includes('source') || reason.includes('invalid url')) {
       return 'Invalid Format';
     }
     if (reason.includes('empty') || reason.includes('not found') || reason.includes('404')) {
@@ -249,7 +284,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     if (q) {
       list = list.filter((r) => {
         const name = (r.student_name || '').toLowerCase();
-        const feedback = (r.feedback || '').toLowerCase();
+        const feedback = (typeof r.feedback === 'string' ? r.feedback : r.feedback ? JSON.stringify(r.feedback) : '').toLowerCase();
         return name.includes(q) || feedback.includes(q);
       });
     }
@@ -300,10 +335,10 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
   }, [filteredResults.length, pageSize]);
 
   useEffect(() => {
-    if (currentPage > totalPages) {
+    if (results.length > 0 && currentPage > totalPages) {
       setCurrentPage(totalPages);
     }
-  }, [totalPages, currentPage]);
+  }, [results.length, totalPages, currentPage]);
 
   const paginatedResults = useMemo(() => {
     if (pageSize === -1) return filteredResults;
@@ -348,7 +383,12 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     );
   };
 
+  const isInitialFilterMount = useRef(true);
   useEffect(() => {
+    if (isInitialFilterMount.current) {
+      isInitialFilterMount.current = false;
+      return;
+    }
     setCurrentPage(1);
     if (searchParams.get('page')) {
       setSearchParams(

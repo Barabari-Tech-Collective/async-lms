@@ -2722,7 +2722,11 @@ exports.submitAssignment = async (req, res) => {
       console.warn(`[Progress] assignment ${id} → could not resolve subjectId for userId=${userId}`);
     }
 
-    res.json({ success: true, data: result.rows[0] });
+    const row = result.rows[0];
+    if (row && row.submission_file_url) {
+      row.submission_file_url = await presignS3Url(row.submission_file_url);
+    }
+    res.json({ success: true, data: row });
   } catch (error) {
     console.error('Error submitting assignment:', error);
     serverError(res, error);

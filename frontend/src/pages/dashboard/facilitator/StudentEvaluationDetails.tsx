@@ -345,11 +345,11 @@ export default function StudentEvaluationDetails() {
     }, 0);
   }, [breakdown]);
 
-  // Authoritative grade: Rubric breakdown sum is the mathematical source of truth
-  const rawMarks = Number(breakdownSum !== null ? breakdownSum : (studentResult?.marks ?? 0));
-  const marks = Math.min(Number(evaluation?.max_score ?? 100), Math.round(rawMarks * 100) / 100);
+  // Authoritative grade: Rubric breakdown sum is the mathematical source of truth; preserve null for non-evaluable/error rows
+  const rawMarks = breakdownSum !== null ? breakdownSum : (studentResult?.marks ?? null);
+  const marks = rawMarks !== null ? Math.min(Number(evaluation?.max_score ?? 100), Math.round(Number(rawMarks) * 100) / 100) : null;
   const maxScore = Number(evaluation?.max_score ?? 100);
-  const percentage = Math.min(100, Math.round((marks / (maxScore || 100)) * 100));
+  const percentage = marks !== null ? Math.min(100, Math.round((marks / (maxScore || 100)) * 100)) : 0;
 
   const status = studentResult?.status || 'evaluated';
   const failureReason = String(
@@ -398,7 +398,7 @@ export default function StudentEvaluationDetails() {
     if (isPermissionOrAccessFailure) return 'Permission Denied';
     if (failureReason.includes('google drive') || failureReason.includes('drive.google')) return 'Drive Link Restricted';
     if (failureReason.includes('timeout')) return 'Evaluation Timeout';
-    if (failureReason.includes('format') || failureReason.includes('xlsx') || failureReason.includes('sql')) return 'Invalid Format';
+    if (/\binvalid format\b|\bunsupported format\b|\bfile format\b|\bwrong format\b|\bformat error\b/.test(failureReason) || failureReason.includes('xlsx') || failureReason.includes('sql')) return 'Invalid Format';
     if (failureReason.includes('not found') || failureReason.includes('empty')) return 'File Not Found';
     return '';
   }, [failureReason, isPermissionOrAccessFailure]);
@@ -549,7 +549,7 @@ export default function StudentEvaluationDetails() {
                     <p className="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Total Score</p>
                     <div className="flex items-baseline justify-end gap-1">
                       <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-                        {isPending || isRowUnevaluated || isFailed ? '—' : marks}
+                        {isPending || isRowUnevaluated || marks === null || (isFailed && !(Number(marks) > 0)) ? '—' : marks}
                       </span>
                       <span className="text-sm font-semibold text-slate-400">/ {maxScore}</span>
                     </div>
