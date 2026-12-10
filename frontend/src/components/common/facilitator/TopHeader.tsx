@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import apiClient from '@/services/api';
 
 type Props = {
@@ -7,20 +7,39 @@ type Props = {
     domain: string;
     batch: string;
   }) => void;
+  initialFilters?: {
+    college?: string;
+    domain?: string;
+    batch?: string;
+  };
+  lockedDomain?: string;
+  extraFilterSlot?: ReactNode;
 };
 
 type College = { id: string; name: string };
 type Domain = { id: string; name: string };
 type Batch = { id: string; name: string };
 
-const TopHeader = ({ onFilterChange }: Props) => {
+const TopHeader = ({ onFilterChange, initialFilters, lockedDomain, extraFilterSlot }: Props) => {
   const [colleges, setColleges] = useState<College[]>([]);
   const [domains, setDomains] = useState<Domain[]>([]);
   const [batches, setBatches] = useState<Batch[]>([]);
 
-  const [selectedCollege, setSelectedCollege] = useState('');
-  const [selectedDomain, setSelectedDomain] = useState('');
-  const [selectedBatch, setSelectedBatch] = useState('');
+  const [selectedCollege, setSelectedCollege] = useState(initialFilters?.college || '');
+  const [selectedDomain, setSelectedDomain] = useState(lockedDomain || initialFilters?.domain || '');
+  const [selectedBatch, setSelectedBatch] = useState(initialFilters?.batch || '');
+
+  useEffect(() => {
+    if (lockedDomain) {
+      setSelectedDomain(lockedDomain);
+    }
+  }, [lockedDomain]);
+
+  const effectiveDomain = lockedDomain || selectedDomain;
+  const matchedDomainOption = domains.find(
+    (d) => d.name.toLowerCase() === effectiveDomain.toLowerCase()
+  );
+  const domainSelectValue = matchedDomainOption ? matchedDomainOption.name : effectiveDomain;
 
   useEffect(() => {
     const fetchFilters = async () => {
@@ -67,17 +86,30 @@ const TopHeader = ({ onFilterChange }: Props) => {
       </select>
 
       <select
-        value={selectedDomain}
-        onChange={(e) => setSelectedDomain(e.target.value)}
-        className='w-full sm:w-auto flex-1 border border-slate-200 bg-white px-3 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400 min-h-[38px]'
+        value={domainSelectValue}
+        onChange={(e) => {
+          if (!lockedDomain) setSelectedDomain(e.target.value);
+        }}
+        disabled={Boolean(lockedDomain)}
+        title={lockedDomain ? `Domain locked to ${domainSelectValue}` : 'Filter by domain'}
+        className={`w-full sm:w-auto flex-1 border border-slate-200 px-3 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm focus:outline-none min-h-[38px] ${
+          lockedDomain
+            ? 'bg-slate-100 text-slate-600 cursor-not-allowed'
+            : 'bg-white text-slate-700 focus:ring-2 focus:ring-blue-100 focus:border-blue-400'
+        }`}
       >
         <option value=''>All Domains</option>
+        {lockedDomain && !matchedDomainOption && (
+          <option value={lockedDomain}>{lockedDomain}</option>
+        )}
         {domains.map((d) => (
           <option key={d.id} value={d.name}>
             {d.name}
           </option>
         ))}
       </select>
+
+      {extraFilterSlot}
 
       <select
         value={selectedBatch}

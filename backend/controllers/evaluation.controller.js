@@ -1643,7 +1643,10 @@ exports.syncEvaluationStatus = async (req, res) => {
                 breakdown: [],
               };
             } else {
-              marks = finalData?.score ?? finalData?.marks ?? 0;
+              const isConfigOrNotEvaluable =
+                finalData?.evaluation_status === 'EVALUATION_ERROR' ||
+                finalData?.evaluation_status === 'NOT_EVALUABLE';
+              marks = isConfigOrNotEvaluable ? null : (finalData?.score ?? finalData?.marks ?? 0);
               if (marks !== null && typeof marks === 'object' && marks.score !== undefined) {
                 marks = marks.score;
               }
@@ -1695,6 +1698,7 @@ exports.syncEvaluationStatus = async (req, res) => {
               // Note: React/rubric evaluators set status='failed' when score < 50% pass threshold;
               // that is a graded outcome (evaluation_status='COMPLETED' or scored breakdown), NOT an evaluation crash.
               const isExplicitFailure =
+                isConfigOrNotEvaluable ||
                 finalData?.evaluation_status === 'FAILED' ||
                 finalData?.success === false ||
                 (finalData?.status === 'failed' && finalData?.evaluation_status !== 'COMPLETED' && Number(marks) === 0 && !hasScoredBreakdown);
@@ -2614,10 +2618,10 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
 2. DDL & SCRIPT MODE ASSIGNMENTS:
    - If the assignment instructions ask students to write a complete SQL script that creates tables (CREATE TABLE) and inserts records (INSERT INTO):
      * Set "mode": "script".
-     * Set "referenceScript": "CREATE TABLE ...; CREATE TABLE ...;" (The canonical solution DDL/DML script matching the instructions).
+     * Set "referenceScript": "CREATE TABLE ...; INSERT INTO ...; CREATE INDEX ...;" (The canonical solution DDL/DML/INDEX script matching the instructions — MUST include every CREATE TABLE, INSERT, and CREATE INDEX needed for all testCases referenceQuery checks to return non-empty rows).
      * Set "schema": "" (the student's script creates the tables).
      * Set "setupSql": "" (the student's script inserts data).
-     * Set "referenceQuery" to a verification query (e.g. "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema();").
+     * Set "referenceQuery" to a verification query. CRITICAL: Every information_schema query MUST include "table_schema = current_schema()" and every pg_indexes query MUST include "schemaname = current_schema()".
 
 2b. DML / DATABASE STATE CHANGE ASSIGNMENTS (UPDATE, DELETE, INSERT):
    - If the assignment asks students to modify data (e.g. "Increase employee salaries by 10%", "Delete inactive users", "Update stock quantity"):
@@ -2625,7 +2629,7 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
      * Set "schema": Provide the initial table DDL (CREATE TABLE IF NOT EXISTS ...).
      * Set "setupSql": Provide realistic initial seed records (before modification).
      * Set "referenceScript": Provide canonical teacher UPDATE/DELETE statement.
-     * In "testCases", set "assertionType": "database_state".
+     * In "testCases", set "assertionType": "database_state" and "validationType": "db_state".
      * Set "referenceQuery" to an inspection query (e.g. "SELECT id, name, salary FROM employees ORDER BY id;").
 
 3. DOMAIN-SPECIFIC SCHEMA ADAPTATION (QUERY & PRACTICE LAB MODES):
@@ -2644,12 +2648,13 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
        - DO NOT forbid "CREATE" or "INSERT" in "forbiddenClauses" in practice labs—students frequently paste their local workbench scratchpads.
      * Set the root "referenceQuery" to the primary or final canonical query solving the prompt.
 
-4. EXACT 1-TO-1 RUBRIC BINDING:
+4. EXACT 1-TO-1 RUBRIC BINDING & DETERMINISTIC POLICIES:
    - If an Evaluation Rubric is provided:
      * EVERY test case's "name" property MUST BE AN EXACT, VERBATIM COPY of one of the rubric criteria names.
      * Each test case's "weight" MUST match the weight of that rubric criterion.
-     * Every criterion in the rubric must have at least one corresponding test case.
-     * The sum of all test case weights across the testCases array MUST equal exactly 100.
+     * Every criterion in the rubric must have a corresponding test case, and the sum of all weights MUST equal exactly 100.
+     * Include explicit "validationType" on each test case: "schema_ddl" for DDL/catalog checks, "db_state" for INSERT/UPDATE/DELETE state checks, or "query_result" for student SELECT queries.
+     * Set "enforceOrder": false by default; ONLY set "enforceOrder": true when the instructions or rubric explicitly require ORDER BY or LIMIT ranking.
 
 5. PURE POSTGRESQL SYNTAX:
    - NEVER use MySQL backticks (\`column\`), MySQL AUTO_INCREMENT, or DATETIME. Always use standard PostgreSQL syntax.
@@ -3072,11 +3077,23 @@ In your generated "testCases" array:
       // Dialect cleanups (convert MySQL backticks to standard Postgres quotes or remove them)
       const sanitizeSqlDialect = (sqlStr) => {
         if (!sqlStr || typeof sqlStr !== 'string') return sqlStr;
-        return sqlStr
+        let out = sqlStr
           .replace(/`([a-zA-Z0-9_]+)`/g, '"$1"') // replace backticks with standard quotes
           .replace(/\bINT\s+AUTO_INCREMENT\s+PRIMARY\s+KEY\b/gi, 'SERIAL PRIMARY KEY')
           .replace(/\bAUTO_INCREMENT\b/gi, '')
           .replace(/\bDATETIME\b/gi, 'TIMESTAMP');
+        // Scope catalog queries to current_schema() so generated manifests never leak across schemas
+        if (/information_schema\./i.test(out) && !/\b(?:table_schema|constraint_schema|current_schema)\b/i.test(out)) {
+          out = /\bWHERE\b/i.test(out)
+            ? out.replace(/\bWHERE\b/i, 'WHERE table_schema = current_schema() AND')
+            : out.replace(/(?=\bORDER\s+BY\b|\bGROUP\s+BY\b|\bLIMIT\b|;|$)/i, ' WHERE table_schema = current_schema() ');
+        }
+        if (/pg_indexes/i.test(out) && !/\b(?:schemaname|current_schema)\b/i.test(out)) {
+          out = /\bWHERE\b/i.test(out)
+            ? out.replace(/\bWHERE\b/i, 'WHERE schemaname = current_schema() AND')
+            : out.replace(/(?=\bORDER\s+BY\b|\bGROUP\s+BY\b|\bLIMIT\b|;|$)/i, ' WHERE schemaname = current_schema() ');
+        }
+        return out;
       };
 
       finalSqlManifest.schema = sanitizeSqlDialect(finalSqlManifest.schema || '');

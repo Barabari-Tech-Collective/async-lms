@@ -1,16 +1,38 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import TopHeader from '@/components/common/facilitator/TopHeader';
 import EvaluationTable from '@/components/evaluations/EvaluationTable';
 import { FileText, Trophy } from 'lucide-react';
 
+const EVAL_STORAGE_KEY = 'admin_evaluations_filters_v1';
+
+const loadSavedEvalState = () => {
+  try {
+    const raw = sessionStorage.getItem(EVAL_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
 const AdminEvaluations = () => {
-  const [activeTab, setActiveTab] = useState<'assignments' | 'projects'>('assignments');
+  const [saved] = useState(loadSavedEvalState);
+  const [activeTab, setActiveTab] = useState<'assignments' | 'projects'>(
+    saved.activeTab === 'projects' ? 'projects' : 'assignments'
+  );
   const [filters, setFilters] = useState({
-    college: '',
-    domain: '',
-    batch: '',
+    college: saved.filters?.college || '',
+    domain: saved.filters?.domain || '',
+    batch: saved.filters?.batch || '',
   });
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(saved.search || '');
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(EVAL_STORAGE_KEY, JSON.stringify({ activeTab, filters, search }));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeTab, filters, search]);
 
   const handleFilterChange = useCallback(
     (f: { college: string; domain: string; batch: string }) => {
@@ -77,7 +99,7 @@ const AdminEvaluations = () => {
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <TopHeader onFilterChange={handleFilterChange} />
+          <TopHeader onFilterChange={handleFilterChange} initialFilters={filters} />
         </div>
 
         <EvaluationTable

@@ -334,7 +334,16 @@ const EvaluationTable = ({
                       </button>
                       <Link
                         to={`${basePath}/results/${item.id}`}
-                        state={{ from: `${basePath}/evaluations` }}
+                        state={{
+                          from: `${basePath}/evaluations`,
+                          tab,
+                          domain:
+                            selectedDomain ||
+                            (formatCourseName(item.course) !== 'General Domain' &&
+                            formatCourseName(item.course) !== 'College Assignment'
+                              ? formatCourseName(item.course)
+                              : item.evaluator_type || ''),
+                        }}
                         className='inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-700 font-semibold px-2.5 py-1.5 rounded-lg hover:bg-blue-50 transition min-h-[30px]'
                         title='View Evaluation Results'
                       >
