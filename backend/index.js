@@ -154,9 +154,16 @@ app.use('/api/v1/admin/videos', require('./routes/videoRecommendation.routes'));
 app.use('/api/v1/workspace', require('./routes/workspace.route'));
 app.use('/content', express.static(path.join(__dirname, 'data', 'content')));
 const verifyToken = require('./middlewares/verfiyToken');
+const { verifyLocalUploadSignature } = require('./utils/s3');
 app.use(
   '/uploads',
-  verifyToken,
+  (req, res, next) => {
+    const fullPath = `${req.baseUrl || ''}${req.path || ''}`;
+    if (verifyLocalUploadSignature(fullPath, req.query?.exp, req.query?.sig)) {
+      return next();
+    }
+    return verifyToken(req, res, next);
+  },
   express.static(path.join(__dirname, 'public', 'uploads')),
 );
 

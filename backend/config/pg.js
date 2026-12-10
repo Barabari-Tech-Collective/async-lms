@@ -363,6 +363,9 @@ pool.on('error', (err, client) => {
       ADD COLUMN IF NOT EXISTS submission_type TEXT DEFAULT 'github',
       ADD COLUMN IF NOT EXISTS submission_file_url TEXT,
       ADD COLUMN IF NOT EXISTS submission_file_name TEXT;
+
+      ALTER TABLE assignment_submissions
+      ALTER COLUMN submission_link DROP NOT NULL;
     `);
 
     // Add unique constraint separately to be safe from existing tables

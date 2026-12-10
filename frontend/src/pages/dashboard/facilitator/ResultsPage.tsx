@@ -45,11 +45,42 @@ const ResultsPage = () => {
   const [results, setResults] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [domainAssignments, setDomainAssignments] = useState<Array<{ id: string; title: string }>>([]);
   const [filters, setFilters] = useState({
     college: '',
     domain: '',
     batch: '',
   });
+
+  const activeDomain =
+    (location.state as any)?.domain ||
+    evaluation?.evaluator_type ||
+    '';
+
+  useEffect(() => {
+    if (!activeDomain) return;
+    let cancelled = false;
+    apiClient
+      .get('/college-assignments/evaluation-filters', {
+        params: {
+          tab: (location.state as any)?.tab || 'assignments',
+          domain: activeDomain,
+          page: 1,
+          pageSize: 100,
+        },
+      })
+      .then((res) => {
+        if (!cancelled && res.data?.success && Array.isArray(res.data.data)) {
+          setDomainAssignments(
+            res.data.data.map((a: any) => ({ id: a.id, title: a.title }))
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeDomain, (location.state as any)?.tab]);
 
   const assignmentName =
     evaluation?.assignment_name || evaluation?.assignment_id;
@@ -182,7 +213,37 @@ const ResultsPage = () => {
               Assignment: <span className='text-slate-800 font-semibold'>{assignmentName}</span>
             </p>
           </div>
-          <TopHeader onFilterChange={setFilters} />
+          <TopHeader
+            onFilterChange={setFilters}
+            lockedDomain={activeDomain}
+            extraFilterSlot={
+              domainAssignments.length > 0 ? (
+                <select
+                  value={(evaluation as any)?.college_assignment_id || (evaluation as any)?.assignment_id || (evaluation as any)?.project_id || id || ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    if (nextId && nextId !== id) {
+                      navigate(`${basePath}/results/${nextId}`, {
+                        state: {
+                          from: (location.state as any)?.from || defaultBackUrl,
+                          domain: activeDomain,
+                          tab: (location.state as any)?.tab || 'assignments',
+                        },
+                      });
+                    }
+                  }}
+                  className='w-full sm:w-auto flex-1 max-w-xs border border-slate-200 bg-white px-3 py-2 sm:py-1.5 rounded-lg text-xs sm:text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400 min-h-[38px]'
+                  title='Switch assignment in this domain'
+                >
+                  {domainAssignments.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.title}
+                    </option>
+                  ))}
+                </select>
+              ) : null
+            }
+          />
         </div>
 
         {loading ? (
@@ -321,6 +382,7 @@ const ResultsPage = () => {
 
             {/* Student Table */}
             <StudentTable 
+              key={id}
               results={filteredResults} 
               evaluation={evaluation} 
               assignmentId={String((evaluation as any)?.college_assignment_id || (evaluation as any)?.assignment_id || (evaluation as any)?.project_id || id)}

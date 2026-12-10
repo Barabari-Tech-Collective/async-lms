@@ -16,6 +16,92 @@ const EVALUATOR_APIS = {
   SQL: 'SQL Database Evaluator',
 };
 
+const ACCESS_FAILURE_PHRASES = [
+  'private or restricted',
+  'permission denied',
+  'access denied',
+  'anyone with the link',
+  'returned an html web page instead of',
+  'returned an html preview',
+  'empty submission — no sql',
+  'no sql content was found',
+  'not public',
+  'repository not found',
+  'could not read username',
+  'authentication failed',
+];
+
+function isAccessFailureSummary(text) {
+  const lower = String(text || '').toLowerCase();
+  return ACCESS_FAILURE_PHRASES.some((phrase) => lower.includes(phrase));
+}
+
+async function reconcileEvaluationRow(row, presignFn) {
+  let effectiveMarks = row.marks;
+  let effectiveStatus = row.status;
+  let fb = row.feedback;
+  let hasScoredBreakdown = false;
+
+  if (fb) {
+    if (typeof fb === 'string') {
+      try { fb = JSON.parse(fb); } catch {}
+    }
+    if (fb && typeof fb === 'object') {
+      const bList = fb.breakdown || fb.rubric_breakdown;
+      if (Array.isArray(bList) && bList.length > 0) {
+        const bMax = bList.reduce((acc, it) => acc + (Number(it.max ?? it.max_marks ?? it.weight ?? 0)), 0);
+        const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
+        hasScoredBreakdown = bList.some((it) => Number(it?.awarded ?? it?.score ?? it?.points ?? it?.marks ?? 0) > 0);
+        if (bMax > 0) {
+          effectiveMarks = Math.min(100, Math.round((bSum / bMax) * 100 * 100) / 100);
+        } else if (bSum > 0) {
+          effectiveMarks = Math.min(100, Math.round(bSum * 100) / 100);
+        }
+      }
+    }
+  }
+
+  const fbSummary = String(
+    (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
+  ).toLowerCase();
+  const isAccessFailure = isAccessFailureSummary(fbSummary);
+
+  // Heal rows previously misclassified as 'failed' because React/rubric evaluator returned status='failed' for <50% score
+  if (effectiveStatus === 'failed' && (Number(effectiveMarks) > 0 || hasScoredBreakdown) && !isAccessFailure) {
+    effectiveStatus = 'completed';
+    if (fb && typeof fb === 'object' && typeof fb.summary === 'string' && fb.summary.startsWith('Evaluation Failed: ')) {
+      fb = { ...fb, summary: fb.summary.slice('Evaluation Failed: '.length) };
+    }
+    if (row.id) {
+      pool.query(
+        `UPDATE evaluation_results SET status = 'completed', marks = $1, feedback = $2::jsonb WHERE id = $3`,
+        [effectiveMarks, JSON.stringify(fb), row.id],
+      ).catch(() => {});
+    }
+  } else if (
+    effectiveStatus !== 'failed' &&
+    effectiveStatus !== 'pending' &&
+    effectiveStatus !== 'evaluating' &&
+    effectiveStatus !== 'running' &&
+    (Number(effectiveMarks) === 0 || Number(row.marks) === 0) &&
+    (isAccessFailure || fbSummary.includes('evaluation failed'))
+  ) {
+    effectiveStatus = 'failed';
+    if (row.id) {
+      pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
+    }
+  }
+
+  return {
+    ...row,
+    status: effectiveStatus,
+    marks: effectiveMarks,
+    feedback: fb,
+    submission_link: await presignFn(row.submission_link),
+    submission_file_url: await presignFn(row.submission_file_url),
+  };
+}
+
 // Robust retry for internal evaluator HTTP requests to absorb brief service restarts or wakeups.
 async function postToEvaluatorWithRetry(url, payload, config, maxRetries = 4) {
   let attempt = 0;
@@ -1557,7 +1643,10 @@ exports.syncEvaluationStatus = async (req, res) => {
                 breakdown: [],
               };
             } else {
-              marks = finalData?.score ?? finalData?.marks ?? 0;
+              const isConfigOrNotEvaluable =
+                finalData?.evaluation_status === 'EVALUATION_ERROR' ||
+                finalData?.evaluation_status === 'NOT_EVALUABLE';
+              marks = isConfigOrNotEvaluable ? null : (finalData?.score ?? finalData?.marks ?? 0);
               if (marks !== null && typeof marks === 'object' && marks.score !== undefined) {
                 marks = marks.score;
               }
@@ -1602,29 +1691,23 @@ exports.syncEvaluationStatus = async (req, res) => {
                 }
               }
 
-              // Universal access & failure detection across all evaluators (SQL, Excel, React, Backend, Python, JS, Visual)
+              const bList = feedback && typeof feedback === 'object' ? (feedback.breakdown || feedback.rubric_breakdown) : null;
+              const hasScoredBreakdown = Array.isArray(bList) && bList.some((it) => Number(it?.awarded ?? it?.score ?? it?.points ?? it?.marks ?? 0) > 0);
+
+              // Universal access & failure detection across all evaluators (SQL, Excel, React, Backend, Python, JS, Visual).
+              // Note: React/rubric evaluators set status='failed' when score < 50% pass threshold;
+              // that is a graded outcome (evaluation_status='COMPLETED' or scored breakdown), NOT an evaluation crash.
               const isExplicitFailure =
+                isConfigOrNotEvaluable ||
                 finalData?.evaluation_status === 'FAILED' ||
-                finalData?.status === 'failed' ||
-                finalData?.success === false;
+                finalData?.success === false ||
+                (finalData?.status === 'failed' && finalData?.evaluation_status !== 'COMPLETED' && Number(marks) === 0 && !hasScoredBreakdown);
 
               const fbSummary = String(
                 (typeof feedback === 'object' ? (feedback?.summary || feedback?.issues?.[0]) : feedback) || ''
               ).toLowerCase();
 
-              const isAccessOrPermissionFailure =
-                fbSummary.includes('private or restricted') ||
-                fbSummary.includes('permission denied') ||
-                fbSummary.includes('access denied') ||
-                fbSummary.includes('anyone with the link') ||
-                fbSummary.includes('returned an html web page instead of') ||
-                fbSummary.includes('returned an html preview') ||
-                fbSummary.includes('empty submission — no sql') ||
-                fbSummary.includes('no sql content was found') ||
-                fbSummary.includes('not public') ||
-                fbSummary.includes('repository not found') ||
-                fbSummary.includes('could not read username') ||
-                fbSummary.includes('authentication failed');
+              const isAccessOrPermissionFailure = isAccessFailureSummary(fbSummary);
 
               if (isExplicitFailure || (marks === 0 && isAccessOrPermissionFailure)) {
                 rowStatus = 'failed';
@@ -1864,59 +1947,7 @@ exports.getResultsByAssignment = async (req, res) => {
       );
 
       const results = await Promise.all(
-        resultsRes.rows.map(async (row) => {
-          let effectiveMarks = row.marks;
-          let effectiveStatus = row.status;
-          let fb = row.feedback;
-          if (row.feedback) {
-            if (typeof fb === 'string') {
-              try { fb = JSON.parse(fb); } catch {}
-            }
-            if (fb && typeof fb === 'object') {
-              const bList = fb.breakdown || fb.rubric_breakdown;
-              if (Array.isArray(bList) && bList.length > 0) {
-                const bMax = bList.reduce((acc, it) => acc + (Number(it.max ?? it.max_marks ?? it.weight ?? 0)), 0);
-                const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
-                if (bMax > 0) {
-                  effectiveMarks = Math.min(100, Math.round((bSum / bMax) * 100 * 100) / 100);
-                } else if (bSum > 0) {
-                  effectiveMarks = Math.min(100, Math.round(bSum * 100) / 100);
-                }
-              }
-            }
-          }
-          const fbSummary = String(
-            (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
-          ).toLowerCase();
-          if (
-            effectiveStatus !== 'failed' &&
-            effectiveStatus !== 'pending' &&
-            effectiveStatus !== 'evaluating' &&
-            effectiveStatus !== 'running' &&
-            (effectiveMarks === 0 || row.marks === 0) &&
-            (
-              fbSummary.includes('private or restricted') ||
-              fbSummary.includes('permission denied') ||
-              fbSummary.includes('access denied') ||
-              fbSummary.includes('anyone with the link') ||
-              fbSummary.includes('returned an html web page instead of') ||
-              fbSummary.includes('could not read username') ||
-              fbSummary.includes('authentication failed') ||
-              fbSummary.includes('no sql content was found') ||
-              fbSummary.includes('evaluation failed')
-            )
-          ) {
-            effectiveStatus = 'failed';
-            pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
-          }
-          return {
-            ...row,
-            status: effectiveStatus,
-            marks: effectiveMarks,
-            submission_link: await presignS3Url(row.submission_link),
-            submission_file_url: await presignS3Url(row.submission_file_url),
-          };
-        }),
+        resultsRes.rows.map((row) => reconcileEvaluationRow(row, presignS3Url)),
       );
 
       // Also fetch any NEW submissions that arrived after the evaluation was triggered
@@ -2278,53 +2309,7 @@ exports.getEvaluationResults = async (req, res) => {
     );
 
     const results = await Promise.all(
-      resultsRes.rows.map(async (row) => {
-        let effectiveMarks = row.marks;
-        let effectiveStatus = row.status;
-        let fb = row.feedback;
-        if (row.feedback) {
-          if (typeof fb === 'string') {
-            try { fb = JSON.parse(fb); } catch {}
-          }
-          if (fb && typeof fb === 'object') {
-            const bList = fb.breakdown || fb.rubric_breakdown;
-            if (Array.isArray(bList) && bList.length > 0) {
-              const bSum = bList.reduce((acc, it) => acc + (Number(it.awarded ?? it.score ?? it.points ?? it.marks ?? 0)), 0);
-              if (bSum > 0) {
-                effectiveMarks = bSum;
-              }
-            }
-          }
-        }
-        const fbSummary = String(
-          (typeof fb === 'object' ? (fb?.summary || fb?.message || fb?.issues?.[0]) : fb) || ''
-        ).toLowerCase();
-        if (
-          effectiveStatus !== 'failed' &&
-          (effectiveMarks === 0 || row.marks === 0) &&
-          (
-            fbSummary.includes('private or restricted') ||
-            fbSummary.includes('permission denied') ||
-            fbSummary.includes('access denied') ||
-            fbSummary.includes('anyone with the link') ||
-            fbSummary.includes('returned an html web page instead of') ||
-            fbSummary.includes('could not read username') ||
-            fbSummary.includes('authentication failed') ||
-            fbSummary.includes('no sql content was found') ||
-            fbSummary.includes('evaluation failed')
-          )
-        ) {
-          effectiveStatus = 'failed';
-          pool.query(`UPDATE evaluation_results SET status = 'failed' WHERE id = $1`, [row.id]).catch(() => {});
-        }
-        return {
-          ...row,
-          status: effectiveStatus,
-          marks: effectiveMarks,
-          submission_link: await presignS3Url(row.submission_link),
-          submission_file_url: await presignS3Url(row.submission_file_url),
-        };
-      }),
+      resultsRes.rows.map((row) => reconcileEvaluationRow(row, presignS3Url)),
     );
 
     res.json({
@@ -2633,10 +2618,10 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
 2. DDL & SCRIPT MODE ASSIGNMENTS:
    - If the assignment instructions ask students to write a complete SQL script that creates tables (CREATE TABLE) and inserts records (INSERT INTO):
      * Set "mode": "script".
-     * Set "referenceScript": "CREATE TABLE ...; CREATE TABLE ...;" (The canonical solution DDL/DML script matching the instructions).
+     * Set "referenceScript": "CREATE TABLE ...; INSERT INTO ...; CREATE INDEX ...;" (The canonical solution DDL/DML/INDEX script matching the instructions — MUST include every CREATE TABLE, INSERT, and CREATE INDEX needed for all testCases referenceQuery checks to return non-empty rows).
      * Set "schema": "" (the student's script creates the tables).
      * Set "setupSql": "" (the student's script inserts data).
-     * Set "referenceQuery" to a verification query (e.g. "SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema();").
+     * Set "referenceQuery" to a verification query. CRITICAL: Every information_schema query MUST include "table_schema = current_schema()" and every pg_indexes query MUST include "schemaname = current_schema()".
 
 2b. DML / DATABASE STATE CHANGE ASSIGNMENTS (UPDATE, DELETE, INSERT):
    - If the assignment asks students to modify data (e.g. "Increase employee salaries by 10%", "Delete inactive users", "Update stock quantity"):
@@ -2644,7 +2629,7 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
      * Set "schema": Provide the initial table DDL (CREATE TABLE IF NOT EXISTS ...).
      * Set "setupSql": Provide realistic initial seed records (before modification).
      * Set "referenceScript": Provide canonical teacher UPDATE/DELETE statement.
-     * In "testCases", set "assertionType": "database_state".
+     * In "testCases", set "assertionType": "database_state" and "validationType": "db_state".
      * Set "referenceQuery" to an inspection query (e.g. "SELECT id, name, salary FROM employees ORDER BY id;").
 
 3. DOMAIN-SPECIFIC SCHEMA ADAPTATION (QUERY & PRACTICE LAB MODES):
@@ -2663,12 +2648,13 @@ CRITICAL RULES FOR SQL SCHEMA & TEST DATA (ZERO TOLERANCE FOR DEVIATION)
        - DO NOT forbid "CREATE" or "INSERT" in "forbiddenClauses" in practice labs—students frequently paste their local workbench scratchpads.
      * Set the root "referenceQuery" to the primary or final canonical query solving the prompt.
 
-4. EXACT 1-TO-1 RUBRIC BINDING:
+4. EXACT 1-TO-1 RUBRIC BINDING & DETERMINISTIC POLICIES:
    - If an Evaluation Rubric is provided:
      * EVERY test case's "name" property MUST BE AN EXACT, VERBATIM COPY of one of the rubric criteria names.
      * Each test case's "weight" MUST match the weight of that rubric criterion.
-     * Every criterion in the rubric must have at least one corresponding test case.
-     * The sum of all test case weights across the testCases array MUST equal exactly 100.
+     * Every criterion in the rubric must have a corresponding test case, and the sum of all weights MUST equal exactly 100.
+     * Include explicit "validationType" on each test case: "schema_ddl" for DDL/catalog checks, "db_state" for INSERT/UPDATE/DELETE state checks, or "query_result" for student SELECT queries.
+     * Set "enforceOrder": false by default; ONLY set "enforceOrder": true when the instructions or rubric explicitly require ORDER BY or LIMIT ranking.
 
 5. PURE POSTGRESQL SYNTAX:
    - NEVER use MySQL backticks (\`column\`), MySQL AUTO_INCREMENT, or DATETIME. Always use standard PostgreSQL syntax.
@@ -3091,11 +3077,23 @@ In your generated "testCases" array:
       // Dialect cleanups (convert MySQL backticks to standard Postgres quotes or remove them)
       const sanitizeSqlDialect = (sqlStr) => {
         if (!sqlStr || typeof sqlStr !== 'string') return sqlStr;
-        return sqlStr
+        let out = sqlStr
           .replace(/`([a-zA-Z0-9_]+)`/g, '"$1"') // replace backticks with standard quotes
           .replace(/\bINT\s+AUTO_INCREMENT\s+PRIMARY\s+KEY\b/gi, 'SERIAL PRIMARY KEY')
           .replace(/\bAUTO_INCREMENT\b/gi, '')
           .replace(/\bDATETIME\b/gi, 'TIMESTAMP');
+        // Scope catalog queries to current_schema() so generated manifests never leak across schemas
+        if (/information_schema\./i.test(out) && !/\b(?:table_schema|constraint_schema|current_schema)\b/i.test(out)) {
+          out = /\bWHERE\b/i.test(out)
+            ? out.replace(/\bWHERE\b/i, 'WHERE table_schema = current_schema() AND')
+            : out.replace(/(?=\bORDER\s+BY\b|\bGROUP\s+BY\b|\bLIMIT\b|;|$)/i, ' WHERE table_schema = current_schema() ');
+        }
+        if (/pg_indexes/i.test(out) && !/\b(?:schemaname|current_schema)\b/i.test(out)) {
+          out = /\bWHERE\b/i.test(out)
+            ? out.replace(/\bWHERE\b/i, 'WHERE schemaname = current_schema() AND')
+            : out.replace(/(?=\bORDER\s+BY\b|\bGROUP\s+BY\b|\bLIMIT\b|;|$)/i, ' WHERE schemaname = current_schema() ');
+        }
+        return out;
       };
 
       finalSqlManifest.schema = sanitizeSqlDialect(finalSqlManifest.schema || '');
@@ -4325,4 +4323,6 @@ exports.stopEvaluation = async (req, res) => {
     if (client) client.release();
   }
 };
+
+exports.reconcileEvaluationRow = reconcileEvaluationRow;
 

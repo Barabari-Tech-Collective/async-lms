@@ -45,3 +45,4 @@ backend/otp_log.txt
 # Resume PDF deployment guide & local scratch notes (scoped; avoid blanket *.md/*.txt/*.pdf)
 docs/
 RESUME_PDF_DEPLOYMENT_AND_ATS_REPORT.md
+backend/public/uploads/

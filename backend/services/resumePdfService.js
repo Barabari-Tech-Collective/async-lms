@@ -392,6 +392,92 @@ function createResumePdfService(overrides = {}) {
         )
         .catch(() => {});
 
+      // Bounded 1-page A4 auto-fit: gently expand sparse 1-page resumes to fill A4 height
+      // and tighten slight overflows (101%-110%) onto 1 page, while leaving <48% drafts and >110% 2-page resumes untouched.
+      await page
+        .evaluate(() => {
+          const isSidebar = Boolean(document.querySelector('.atlantic-wrap'));
+          const targetEl = document.querySelector('.atlantic-main') || document.querySelector('.resume-sheet');
+          if (!targetEl) return;
+
+          const pxPerMm = 96 / 25.4;
+          let pageHeightPx = (isSidebar ? 297 : 277) * pxPerMm;
+          const root = document.documentElement;
+          const computed = getComputedStyle(document.body);
+          let fontSize = parseFloat(computed.fontSize) || 11.5;
+          let lineHeight = (parseFloat(computed.lineHeight) || fontSize * 1.5) / fontSize;
+          let secGap = 13;
+          let itemGap = 8;
+
+          const apply = (fs, lh, sg, ig) => {
+            root.style.setProperty('--resume-font-size', `${fs.toFixed(2)}px`);
+            root.style.setProperty('--resume-line-height', lh.toFixed(2));
+            root.style.setProperty('--resume-sec-gap', `${sg.toFixed(1)}px`);
+            root.style.setProperty('--resume-item-gap', `${ig.toFixed(1)}px`);
+          };
+
+          const initialHeight = targetEl.scrollHeight;
+          if (initialHeight < pageHeightPx * 0.38 || initialHeight > pageHeightPx * 1.10) {
+            return;
+          }
+
+          if (initialHeight < pageHeightPx * 0.92) {
+            const maxFs = Math.min(13.5, fontSize + 2.5);
+            const maxLh = Math.min(1.75, lineHeight + 0.25);
+            for (let step = 0; step < 16; step++) {
+              const prev = [fontSize, lineHeight, secGap, itemGap];
+              const nextFs = Math.min(maxFs, fontSize + 0.25);
+              const nextLh = Math.min(maxLh, lineHeight + 0.03);
+              const nextSg = Math.min(32, secGap + 2.0);
+              const nextIg = Math.min(15, itemGap + 0.7);
+              if (nextFs === fontSize && nextLh === lineHeight && nextSg === secGap && nextIg === itemGap) break;
+              apply(nextFs, nextLh, nextSg, nextIg);
+              if (targetEl.scrollHeight > pageHeightPx * 0.985) {
+                apply(prev[0], prev[1], prev[2], prev[3]);
+                break;
+              }
+              fontSize = nextFs;
+              lineHeight = nextLh;
+              secGap = nextSg;
+              itemGap = nextIg;
+              if (targetEl.scrollHeight >= pageHeightPx * 0.92) break;
+            }
+            // If typography + spacing caps still leave room on a >=62% resume, gently balance section vertical rhythm
+            if (targetEl.scrollHeight >= pageHeightPx * 0.62 && targetEl.scrollHeight < pageHeightPx * 0.90) {
+              targetEl.style.display = 'flex';
+              targetEl.style.flexDirection = 'column';
+              targetEl.style.justifyContent = 'space-between';
+              targetEl.style.minHeight = `${Math.round(pageHeightPx * 0.92)}px`;
+            }
+            return;
+          }
+
+          if (initialHeight > pageHeightPx * 1.005) {
+            const minFs = Math.max(9.8, fontSize - 1.5);
+            const minLh = Math.max(1.32, lineHeight - 0.18);
+            for (let step = 0; step < 12; step++) {
+              const nextSg = Math.max(7, secGap - 1);
+              const nextIg = Math.max(5, itemGap - 0.5);
+              const nextLh = Math.max(minLh, lineHeight - 0.025);
+              const nextFs = Math.max(minFs, fontSize - 0.2);
+              if (nextFs === fontSize && nextLh === lineHeight && nextSg === secGap && nextIg === itemGap) break;
+              fontSize = nextFs;
+              lineHeight = nextLh;
+              secGap = nextSg;
+              itemGap = nextIg;
+              apply(fontSize, lineHeight, secGap, itemGap);
+              if (targetEl.scrollHeight <= pageHeightPx * 0.99) return;
+            }
+
+            if (!isSidebar && targetEl.scrollHeight > pageHeightPx * 0.99) {
+              const style = document.createElement('style');
+              style.textContent = '@page { size: A4; margin: 7mm 11mm; }';
+              document.head.appendChild(style);
+            }
+          }
+        })
+        .catch(() => {});
+
       const buffer = await page.pdf({
         format: 'A4',
         printBackground: true,
