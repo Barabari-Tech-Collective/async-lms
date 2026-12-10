@@ -20,6 +20,7 @@ export type ClassRecordingStatus = {
   classEnded: boolean;
   lastCheckedAt: string | null;
   canRefetch: boolean;
+  syncInProgress?: boolean;
   diagnostic?: { code: string; message: string } | null;
   clips: { id: string; started_at: string | null; ended_at: string | null }[];
 };

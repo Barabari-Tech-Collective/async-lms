@@ -81,10 +81,15 @@ async function syncRecordings(meetJob, service) {
     );
     pending ||= !ready;
   }
+  await pool.query(
+    `UPDATE classes SET recording_status = 'available'
+      WHERE id = $1 AND status <> 'cancelled' AND recording_status <> 'available'
+        AND EXISTS (SELECT 1 FROM class_recordings WHERE class_id = $1 AND available)`,
+    [id],
+  );
   if (syncError?.retryable) throw syncError;
   if (pending) throw new GoogleMeetError('Meet is still generating clips', { retryable: true });
   if (syncError) throw syncError;
-  await pool.query("UPDATE classes SET recording_status = 'available' WHERE id = $1", [id]);
 }
 
 function overlappingConferences(records, classRow) {

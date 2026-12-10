@@ -76,19 +76,18 @@ exports.list = handle(async (req, res) => {
       WHERE class_id = $1 AND available ORDER BY started_at, id`, [item.id],
   );
   const facilitator = req.user.role === 'facilitator';
+  const status = rows.length ? 'available' : item.recording_status;
+  const { rows: [job] } = await pool.query(
+    'SELECT state, error_summary FROM meet_jobs WHERE idempotency_key = $1',
+    [`class:${item.id}:sync-recordings`],
+  );
   let diagnostic = null;
-  if (facilitator && ['available', 'failed', 'not_found'].includes(item.recording_status)) {
-    const { rows: [failedJob] } = await pool.query(
-      `SELECT error_summary FROM meet_jobs
-        WHERE idempotency_key = $1 AND state = 'failed'`,
-      [`class:${item.id}:sync-recordings`],
-    );
-    if (failedJob || item.recording_status !== 'available') {
-      diagnostic = recordingDiagnostic(failedJob?.error_summary, item.recording_status);
-    }
+  if (facilitator && (job?.state === 'failed' || ['failed', 'not_found'].includes(status))) {
+    diagnostic = recordingDiagnostic(job?.state === 'failed' ? job.error_summary : null, status);
   }
   return res.json({ data: {
-    status: item.recording_status,
+    status,
+    syncInProgress: ['pending', 'running', 'retrying'].includes(job?.state),
     classTitle: item.title,
     subjectTitle: item.subject_title,
     scheduledStartAt: item.scheduled_start_at,
@@ -127,7 +126,12 @@ exports.refetch = handle(async (req, res) => {
        WHERE meet_jobs.state IN ('failed', 'succeeded', 'retrying', 'pending')`, [item.id],
     );
     if (queued.rowCount) {
-      await db.query("UPDATE classes SET recording_status = 'processing' WHERE id = $1", [item.id]);
+      await db.query(
+        `UPDATE classes SET recording_status = CASE
+           WHEN EXISTS (SELECT 1 FROM class_recordings WHERE class_id = $1 AND available) THEN 'available'
+           ELSE 'processing' END WHERE id = $1`,
+        [item.id],
+      );
     }
     await db.query('COMMIT');
     return res.status(202).json({

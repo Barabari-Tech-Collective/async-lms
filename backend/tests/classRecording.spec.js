@@ -100,6 +100,10 @@ test('only the assigned facilitator can queue a recording refetch', async () => 
     assert.equal(res.statusCode, expected);
     assert.equal(statements.some((sql) => sql.includes('INSERT INTO meet_jobs')), expected === 202);
     assert.equal(statements.some((sql) => sql.includes('UPDATE classes')), assigned && recordingStatus !== 'processing');
+    if (assigned && recordingStatus !== 'processing') {
+      const statusUpdate = statements.find((sql) => sql.includes('UPDATE classes'));
+      assert.match(statusUpdate, /EXISTS \(SELECT 1 FROM class_recordings WHERE class_id = \$1 AND available\) THEN 'available'/);
+    }
   }
 });
 
@@ -413,14 +417,13 @@ test('authorized playback forwards full and partial video responses and handles 
 test('only facilitators see allowlisted diagnostics, and all playable clips are returned', async () => {
   const clips = [{ id: classId }, { id: recordingId }];
   let summary = 'external response with private data';
-  let jobLookups = 0;
+  let state = 'retrying';
   pg.query = async (sql) => {
     if (sql.includes('FROM classes c')) return { rows: [{
-      id: classId, recording_status: 'available', actual_end_at: new Date(), meet_space_name: 'spaces/class',
+      id: classId, recording_status: 'processing', actual_end_at: new Date(), meet_space_name: 'spaces/class',
     }] };
     if (sql.includes('FROM meet_jobs')) {
-      jobLookups += 1;
-      return { rows: [{ error_summary: summary }] };
+      return { rows: [{ state, error_summary: summary }] };
     }
     return { rows: clips };
   };
@@ -429,10 +432,15 @@ test('only facilitators see allowlisted diagnostics, and all playable clips are 
     await list({ params: { id: classId }, user: { role, id: classId } }, res);
     return res.body.data;
   };
-  assert.deepEqual((await read('student')).clips, clips);
-  assert.equal((await read('student')).diagnostic, undefined);
-  assert.equal(jobLookups, 0);
+  const student = await read('student');
+  assert.deepEqual(student.clips, clips);
+  assert.equal(student.status, 'available');
+  assert.equal(student.syncInProgress, true);
+  assert.equal(student.diagnostic, undefined);
+  assert.equal((await read('facilitator')).diagnostic, null);
+  state = 'failed';
   const generic = await read('facilitator');
+  assert.equal(generic.syncInProgress, false);
   assert.equal(generic.diagnostic.code, 'CHECK_FAILED');
   assert.doesNotMatch(generic.diagnostic.message, /private data/);
   summary = recordingFailureCode({ message: 'Google Drive could not read the recording', status: 404, retryable: true });
@@ -461,7 +469,10 @@ test('recording sync checks both runs of a restarted class and publishes clips a
       assert.equal(bindings[1], bindings[2] === 'first' ? conference : restarted);
       clips.set(bindings[2], bindings[9]);
     }
-    if (sql.includes("recording_status = 'available'")) markedAvailable = true;
+    if (sql.includes("recording_status = 'available'")) {
+      assert.match(sql, /EXISTS \(SELECT 1 FROM class_recordings WHERE class_id = \$1 AND available\)/);
+      markedAvailable ||= [...clips.values()].includes(true);
+    }
     return { rows: [] };
   };
   const generated = { state: 'FILE_GENERATED', driveDestination: { file: 'first-file' } };
@@ -495,10 +506,11 @@ test('recording sync checks both runs of a restarted class and publishes clips a
   firstRun = [{ name: 'first', ...generated }];
   await assert.rejects(check(), { retryable: true, message: 'Meet is still generating clips' });
   assert.deepEqual([...clips], [['first', true]]);
+  assert.equal(markedAvailable, true);
   secondRun = [{ name: 'second', state: 'ENDED' }];
   await assert.rejects(check(), { retryable: true, message: 'Meet is still generating clips' });
   assert.deepEqual([...clips], [['first', true], ['second', false]]);
-  assert.equal(markedAvailable, false);
+  assert.equal(markedAvailable, true);
   secondRun = [{ name: 'second', ...generated, driveDestination: { file: 'second-file' } }];
   const readVideo = drive.getFile;
   drive.getFile = async (service, fileId) => fileId === 'second-file'
@@ -518,7 +530,7 @@ test('recording sync checks both runs of a restarted class and publishes clips a
     : readVideo(service, fileId);
   await assert.rejects(check(), (error) => recordingFailureCode(error) === 'DRIVE_NOT_PLAYABLE');
   assert.deepEqual([...clips], [['second', true]]);
-  assert.equal(markedAvailable, false);
+  assert.equal(markedAvailable, true);
 });
 
 test('Meet recording configuration preserves space defaults and paginates clips', async () => {

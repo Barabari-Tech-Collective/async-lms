@@ -975,9 +975,9 @@ function RecordingDetails({
     ? data.clips.findIndex((clip) => clip.id === activeClip.id)
     : 0;
   const isAvailable = data.clips.length > 0 || data.status === 'available';
-  const showRefresh = !facilitator && (!isAvailable || data.status === 'processing');
+  const showRefresh = !facilitator && (!isAvailable || data.syncInProgress || data.status === 'processing');
   const showRefetch = facilitator && data.canRefetch &&
-    (!isAvailable || data.status === 'processing' || Boolean(data.diagnostic));
+    (!isAvailable || data.syncInProgress || data.status === 'processing' || Boolean(data.diagnostic));
 
   const recordingActions = (
     <>

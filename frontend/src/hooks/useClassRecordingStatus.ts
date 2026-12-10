@@ -10,7 +10,7 @@ export function useClassRecordingStatus(id: string, facilitator: boolean, enable
     enabled,
     refetchInterval: (query) => {
       const data = query.state.data;
-      return data?.classEnded && data.status === 'processing'
+      return data?.classEnded && (data.syncInProgress || data.status === 'processing')
         ? RECORDING_STATUS_REFRESH_INTERVAL_MS
         : false;
     },
