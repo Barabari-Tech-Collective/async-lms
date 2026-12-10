@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -7,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { BookOpen, KeyRound, User, Eye, EyeOff } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
 import apiClient from '@/services/api';
+import { startGoogleIdentityLink } from '@/services/googleIdentity';
 import toast from 'react-hot-toast';
 import { getErrorMessage } from '@/lib/utils';
 
@@ -70,6 +72,18 @@ function getInitials(name: string) {
 const FacilitatorSettings = () => {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const googleIdentity = useQuery({
+    queryKey: ['facilitator-google-identity'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<{ data: { email: string | null } }>('/me/google-identity');
+      return data.data;
+    },
+    gcTime: 0,
+  });
+  const linkGoogle = useMutation({
+    mutationFn: startGoogleIdentityLink,
+    onError: (error) => toast.error(getErrorMessage(error, 'Google account linking is not available')),
+  });
 
   const [currentPw, setCurrentPw] = useState('');
   const [newPw, setNewPw] = useState('');
@@ -81,6 +95,16 @@ const FacilitatorSettings = () => {
   const [showConfirmPw, setShowConfirmPw] = useState(false);
 
   useEffect(() => {
+    const url = new URL(window.location.href);
+    const result = url.searchParams.get('meet_link');
+    if (result) {
+      url.searchParams.delete('meet_link');
+      window.history.replaceState(window.history.state, '', url);
+      if (result === 'success') toast.success('Google account verified.');
+      else if (result === 'cancelled') toast('Google account linking was cancelled.');
+      else if (result === 'conflict') toast.error('That Google account is already linked to another facilitator.');
+      else toast.error('Could not verify your Google account. Please try again.');
+    }
     apiClient
       .get<{ success: boolean; data: UserProfile }>('/users/profile')
       .then((res) => setProfile(res.data.data))
@@ -170,6 +194,29 @@ const FacilitatorSettings = () => {
               </Badge>
             </div>
           </div>
+        </div>
+      </Card>
+
+      <Card className='overflow-hidden rounded-2xl border-slate-200/80 shadow-xs'>
+        <div className='bg-slate-50 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-100'>
+          <h2 className='text-xs sm:text-sm font-semibold text-slate-700'>Google account for recordings</h2>
+        </div>
+        <div className='p-4 sm:p-6 space-y-3'>
+          {googleIdentity.isPending ? (
+            <Skeleton className='h-5 w-48' />
+          ) : googleIdentity.isError ? (
+            <Button variant='outline' onClick={() => void googleIdentity.refetch()}>Retry account check</Button>
+          ) : (
+            <>
+              <p className='text-sm text-slate-600 break-words'>
+                {googleIdentity.data?.email ?? 'Connect the Google account you use to watch class recordings.'}
+              </p>
+              <Button variant='outline' disabled={linkGoogle.isPending || linkGoogle.isSuccess}
+                onClick={() => linkGoogle.mutate()}>
+                {googleIdentity.data?.email ? 'Change Google account' : 'Connect Google account'}
+              </Button>
+            </>
+          )}
         </div>
       </Card>
 

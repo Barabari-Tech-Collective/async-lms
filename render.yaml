@@ -55,6 +55,28 @@ services:
         sync: false
       - key: GOOGLE_AUTH_CLIENT_SECRET
         sync: false
+      - key: GOOGLE_IDENTITY_CLIENT_ID
+        sync: false
+      - key: GOOGLE_IDENTITY_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_IDENTITY_CALLBACK_URL
+        sync: false
+      - key: GOOGLE_IDENTITY_STATE_SECRET
+        sync: false
+      # Playback is proxied by the web service, so it needs the same organizer
+      # OAuth grant as the Meet worker (including drive.meet.readonly).
+      - key: GOOGLE_MEET_CLIENT_ID
+        sync: false
+      - key: GOOGLE_MEET_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_MEET_REFRESH_TOKEN
+        sync: false
+      - key: GOOGLE_MEET_OAUTH_REDIRECT_URI
+        sync: false
+      - key: RECORDING_PLAYBACK_DELIVERY
+        sync: false
+      - key: RECORDING_DRIVE_EMBED_CLASS_IDS
+        sync: false
       - key: JWT_SECRET
         sync: false
       - key: CHATGPT_API_KEY
