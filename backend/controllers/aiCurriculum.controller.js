@@ -824,7 +824,8 @@ exports.publishCourse = async (req, res) => {
     if (!courseRes.rows.length) return res.status(404).json({ success: false, message: 'Not found' });
     const course = courseRes.rows[0];
 
-    if (course.status !== 'approved' && !(course.status === 'published' && course.subject_id)) {
+    const isAdminUser = req.user?.role === 'admin';
+    if (!isAdminUser && course.status !== 'approved' && !(course.status === 'published' && course.subject_id)) {
       return res.status(400).json({ success: false, message: 'Only approved courses can be published' });
     }
 
@@ -976,7 +977,7 @@ exports.publishCourse = async (req, res) => {
           const asgn = typeof aiTopic.assignment === 'string' ? JSON.parse(aiTopic.assignment) : aiTopic.assignment;
           const allowedTypes = Array.isArray(asgn.allowed_submission_types) && asgn.allowed_submission_types.length > 0
             ? asgn.allowed_submission_types
-            : ['file', 'github', 'docs', 'figma', 'excel', 'url'];
+            : ['file', 'github', 'docs', 'figma', 'excel', 'drive', 'url'];
           const existAsgn = await client.query(`SELECT id, title, instructions, max_score FROM assignments WHERE unit_id = $1`, [unitId]);
           const asgnTitle = asgn.title || `${aiTopic.title} Assignment`;
           const asgnInst = asgn.instructions || null;
